@@ -1,0 +1,44 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: XcodeGen kur
+        run: brew install xcodegen
+
+      - name: Xcode projesini oluştur
+        run: xcodegen generate
+
+      - name: Uygulamayı derle
+        run: |
+          xcodebuild -project MuzikCalar.xcodeproj \
+            -scheme MuzikCalar \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: IPA paketini oluştur
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/MuzikCalar.app Payload/
+          zip -r MuzikCalar.ipa Payload
+
+      - name: IPA dosyasını indirilebilir yap
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuzikCalar-IPA
+          path: MuzikCalar.ipa
