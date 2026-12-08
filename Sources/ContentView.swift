@@ -99,10 +99,11 @@ struct LibraryView: View {
     @Environment(\.colorScheme) private var scheme
 
     var filteredSongs: [SongItem] {
+        let base = player.sortedSongs(from: player.songs)
         if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            return player.songs
+            return base
         }
-        return player.songs.filter {
+        return base.filter {
             $0.title.localizedCaseInsensitiveContains(searchText) ||
             $0.artist.localizedCaseInsensitiveContains(searchText)
         }
@@ -155,7 +156,7 @@ struct LibraryView: View {
                     ScrollView {
                         LazyVStack(spacing: 10) {
                             ForEach(filteredSongs) { song in
-                                SongRowView(player: player, song: song)
+                                SongRowView(player: player, song: song, contextSongs: filteredSongs)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -167,21 +168,40 @@ struct LibraryView: View {
             .searchable(text: $searchText, prompt: "Şarkı veya sanatçı ara...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        ForEach(AppThemeMode.allCases) { mode in
-                            Button {
-                                themeModeRaw = mode.rawValue
-                            } label: {
-                                if themeModeRaw == mode.rawValue {
-                                    Label(mode.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(mode.rawValue)
+                    HStack(spacing: 14) {
+                        Menu {
+                            ForEach(AppThemeMode.allCases) { mode in
+                                Button {
+                                    themeModeRaw = mode.rawValue
+                                } label: {
+                                    if themeModeRaw == mode.rawValue {
+                                        Label(mode.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.rawValue)
+                                    }
                                 }
                             }
+                        } label: {
+                            Image(systemName: scheme == .dark ? "moon.stars.fill" : "sun.max.fill")
+                                .foregroundStyle(AppTheme.accent)
                         }
-                    } label: {
-                        Image(systemName: scheme == .dark ? "moon.stars.fill" : "sun.max.fill")
-                            .foregroundStyle(AppTheme.accent)
+
+                        Menu {
+                            ForEach(SongSortOrder.allCases) { order in
+                                Button {
+                                    player.setSortOrder(order)
+                                } label: {
+                                    if player.sortOrder == order {
+                                        Label(order.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(order.rawValue)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -211,7 +231,12 @@ struct SongRowView: View {
     @ObservedObject var player: MusicPlayerManager
     let song: SongItem
     var playlistID: UUID? = nil
+    var contextSongs: [SongItem]? = nil
     @Environment(\.colorScheme) private var scheme
+
+    @State private var showEditAlert = false
+    @State private var editTitle = ""
+    @State private var editArtist = ""
 
     var isCurrent: Bool { player.currentSong?.id == song.id }
 
@@ -262,6 +287,13 @@ struct SongRowView: View {
                 } label: {
                     Label("Sıraya Ekle", systemImage: "text.append")
                 }
+                Button {
+                    editTitle = song.title
+                    editArtist = song.artist
+                    showEditAlert = true
+                } label: {
+                    Label("Bilgileri Düzenle", systemImage: "pencil")
+                }
                 if !player.playlists.isEmpty {
                     Menu("Listeye Ekle") {
                         ForEach(player.playlists) { list in
@@ -290,7 +322,15 @@ struct SongRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .contentShape(Rectangle())
         .onTapGesture {
-            player.play(song: song)
+            player.play(song: song, context: contextSongs)
+        }
+        .alert("Şarkı Bilgilerini Düzenle", isPresented: $showEditAlert) {
+            TextField("Şarkı adı", text: $editTitle)
+            TextField("Sanatçı", text: $editArtist)
+            Button("Kaydet") {
+                player.updateSongMetadata(songID: song.id, title: editTitle, artist: editArtist)
+            }
+            Button("İptal", role: .cancel) {}
         }
     }
 }
@@ -353,11 +393,14 @@ struct NowPlayingSheet: View {
     @State private var isDraggingSlider = false
     @State private var dragTime: TimeInterval = 0
 
+    private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private let crossfadeOptions: [Double] = [0, 2, 4, 6]
+
     var body: some View {
         ZStack {
             AppTheme.background(scheme).ignoresSafeArea()
 
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down")
@@ -369,25 +412,46 @@ struct NowPlayingSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textSecondary(scheme))
                     Spacer()
-                    Menu {
-                        Button("15 Dakika") { player.setSleepTimer(minutes: 15) }
-                        Button("30 Dakika") { player.setSleepTimer(minutes: 30) }
-                        Button("45 Dakika") { player.setSleepTimer(minutes: 45) }
-                        Button("60 Dakika") { player.setSleepTimer(minutes: 60) }
-                        Button {
-                            player.stopAfterCurrentTrack.toggle()
-                        } label: {
-                            Label("Bu Şarkıdan Sonra Dur", systemImage: player.stopAfterCurrentTrack ? "checkmark" : "stop.circle")
-                        }
-                        if player.sleepRemainingSeconds != nil {
-                            Button("Zamanlayıcıyı Kapat", role: .destructive) {
-                                player.setSleepTimer(minutes: nil)
+                    HStack(spacing: 14) {
+                        Menu {
+                            ForEach(crossfadeOptions, id: \.self) { sec in
+                                Button {
+                                    player.setCrossfade(sec)
+                                } label: {
+                                    let label = sec == 0 ? "Yumuşak Geçiş: Kapalı" : "Yumuşak Geçiş: \(Int(sec)) sn"
+                                    if player.crossfadeSeconds == sec {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Text(label)
+                                    }
+                                }
                             }
+                        } label: {
+                            Image(systemName: "waveform.path")
+                                .font(.title3)
+                                .foregroundStyle(player.crossfadeSeconds > 0 ? AppTheme.accent : AppTheme.textSecondary(scheme))
                         }
-                    } label: {
-                        Image(systemName: (player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? "moon.zzz.fill" : "moon.zzz")
-                            .font(.title3)
-                            .foregroundStyle((player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? AppTheme.accent : AppTheme.textSecondary(scheme))
+
+                        Menu {
+                            Button("15 Dakika") { player.setSleepTimer(minutes: 15) }
+                            Button("30 Dakika") { player.setSleepTimer(minutes: 30) }
+                            Button("45 Dakika") { player.setSleepTimer(minutes: 45) }
+                            Button("60 Dakika") { player.setSleepTimer(minutes: 60) }
+                            Button {
+                                player.stopAfterCurrentTrack.toggle()
+                            } label: {
+                                Label("Bu Şarkıdan Sonra Dur", systemImage: player.stopAfterCurrentTrack ? "checkmark" : "stop.circle")
+                            }
+                            if player.sleepRemainingSeconds != nil {
+                                Button("Zamanlayıcıyı Kapat", role: .destructive) {
+                                    player.setSleepTimer(minutes: nil)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: (player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? "moon.zzz.fill" : "moon.zzz")
+                                .font(.title3)
+                                .foregroundStyle((player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? AppTheme.accent : AppTheme.textSecondary(scheme))
+                        }
                     }
                 }
                 .padding(.top, 8)
@@ -409,7 +473,7 @@ struct NowPlayingSheet: View {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 240, height: 240)
+                            .frame(width: 225, height: 225)
                             .clipShape(RoundedRectangle(cornerRadius: 28))
                     } else {
                         ZStack {
@@ -421,9 +485,9 @@ struct NowPlayingSheet: View {
                                         endPoint: .bottomTrailing
                                     )
                                 )
-                                .frame(width: 240, height: 240)
+                                .frame(width: 225, height: 225)
                             Image(systemName: "music.quarternote.3")
-                                .font(.system(size: 76))
+                                .font(.system(size: 72))
                                 .foregroundStyle(.white.opacity(0.92))
                         }
                     }
@@ -480,7 +544,7 @@ struct NowPlayingSheet: View {
                     .foregroundStyle(AppTheme.textSecondary(scheme))
                 }
 
-                HStack(spacing: 28) {
+                HStack(spacing: 24) {
                     Button { player.isShuffle.toggle() } label: {
                         Image(systemName: "shuffle")
                             .font(.title3)
@@ -495,7 +559,7 @@ struct NowPlayingSheet: View {
                         ZStack {
                             Circle()
                                 .fill(AppTheme.accent)
-                                .frame(width: 68, height: 68)
+                                .frame(width: 66, height: 66)
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.title)
                                 .foregroundStyle(.white)
@@ -510,6 +574,43 @@ struct NowPlayingSheet: View {
                         Image(systemName: "repeat")
                             .font(.title3)
                             .foregroundStyle(player.isRepeat ? AppTheme.accent : AppTheme.textSecondary(scheme))
+                    }
+                }
+
+                HStack(spacing: 22) {
+                    Button { player.skip(by: -15) } label: {
+                        Image(systemName: "gobackward.15")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
+                    }
+
+                    Menu {
+                        ForEach(speedOptions, id: \.self) { rate in
+                            Button {
+                                player.setPlaybackRate(rate)
+                            } label: {
+                                let label = String(format: "%.2gx", rate)
+                                if player.playbackRate == rate {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(String(format: "%.2gx", player.playbackRate))
+                            .font(.caption.monospacedDigit().bold())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.card(scheme))
+                            .foregroundStyle(player.playbackRate == 1.0 ? AppTheme.textPrimary(scheme) : AppTheme.accent)
+                            .clipShape(Capsule())
+                    }
+
+                    Button { player.skip(by: 15) } label: {
+                        Image(systemName: "goforward.15")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.textSecondary(scheme))
                     }
                 }
 
@@ -538,7 +639,7 @@ struct NowPlayingSheet: View {
                             .clipShape(Capsule())
                     }
                 }
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
             }
             .padding(.horizontal, 24)
         }
@@ -660,6 +761,10 @@ struct EqualizerAndLyricsSheet: View {
     @State private var mode = 0
     @State private var showLyricsImporter = false
 
+    private var activeLyricID: UUID? {
+        player.parsedLyrics.last { $0.time <= player.currentTime }?.id
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -770,16 +875,29 @@ struct EqualizerAndLyricsSheet: View {
                                 }
                                 Spacer()
                             } else {
-                                ScrollView {
-                                    LazyVStack(alignment: .leading, spacing: 14) {
-                                        ForEach(player.parsedLyrics) { line in
-                                            let isActive = isCurrentLyric(line)
-                                            Text(line.text)
-                                                .font(isActive ? .title3.bold() : .body)
-                                                .foregroundStyle(isActive ? AppTheme.accent : AppTheme.textSecondary(scheme))
+                                ScrollViewReader { proxy in
+                                    ScrollView {
+                                        LazyVStack(alignment: .leading, spacing: 14) {
+                                            ForEach(player.parsedLyrics) { line in
+                                                let isActive = activeLyricID == line.id
+                                                Text(line.text)
+                                                    .font(isActive ? .title3.bold() : .body)
+                                                    .foregroundStyle(isActive ? AppTheme.accent : AppTheme.textSecondary(scheme))
+                                                    .id(line.id)
+                                                    .onTapGesture {
+                                                        player.seek(to: line.time)
+                                                    }
+                                            }
+                                        }
+                                        .padding()
+                                    }
+                                    .onChange(of: activeLyricID) { newID in
+                                        if let id = newID {
+                                            withAnimation(.easeInOut(duration: 0.3)) {
+                                                proxy.scrollTo(id, anchor: .center)
+                                            }
                                         }
                                     }
-                                    .padding()
                                 }
                                 Button("Başka .lrc Dosyası Yükle") {
                                     showLyricsImporter = true
@@ -815,11 +933,6 @@ struct EqualizerAndLyricsSheet: View {
             }
         }
     }
-
-    private func isCurrentLyric(_ line: LyricLine) -> Bool {
-        let active = player.parsedLyrics.last { $0.time <= player.currentTime }
-        return active?.id == line.id
-    }
 }
 
 struct PlaylistsView: View {
@@ -848,6 +961,7 @@ struct PlaylistsView: View {
                                 PlaylistDetailView(player: player, playlistID: playlist.id)
                             }
                         }
+                        .onDelete(perform: player.deletePlaylists)
                     }
                     .scrollContentBackground(.hidden)
                 }
@@ -887,10 +1001,11 @@ struct PlaylistDetailView: View {
         ZStack {
             AppTheme.background(scheme).ignoresSafeArea()
             if let playlist = playlist {
+                let listSongs = player.songs.filter { playlist.songIDs.contains($0.id) }
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(player.songs.filter { playlist.songIDs.contains($0.id) }) { song in
-                            SongRowView(player: player, song: song, playlistID: playlist.id)
+                        ForEach(listSongs) { song in
+                            SongRowView(player: player, song: song, playlistID: playlist.id, contextSongs: listSongs)
                         }
                     }
                     .padding()
@@ -922,7 +1037,7 @@ struct FavoritesView: View {
                     ScrollView {
                         LazyVStack(spacing: 10) {
                             ForEach(favs) { song in
-                                SongRowView(player: player, song: song)
+                                SongRowView(player: player, song: song, contextSongs: favs)
                             }
                         }
                         .padding()

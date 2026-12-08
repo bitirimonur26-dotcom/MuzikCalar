@@ -4,6 +4,15 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
+enum SongSortOrder: String, CaseIterable, Identifiable {
+    case newest = "Son Eklenen"
+    case titleAZ = "Ad (A-Z)"
+    case artistAZ = "Sanatçı (A-Z)"
+    case durationDesc = "Süre (Uzun-Kısa)"
+
+    var id: String { rawValue }
+}
+
 struct SongItem: Identifiable, Codable, Equatable {
     let id: UUID
     var title: String
@@ -14,6 +23,7 @@ struct SongItem: Identifiable, Codable, Equatable {
     var isFavorite: Bool
     var lyricsText: String?
     var artworkFileName: String?
+    var addedAt: Date?
 
     var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -83,9 +93,17 @@ final class MusicPlayerManager: ObservableObject {
     @Published var selectedPresetID: String = "flat"
     @Published var eqGains: [Float] = [0, 0, 0, 0, 0]
     @Published var parsedLyrics: [LyricLine] = []
+    @Published var playbackRate: Float = 1.0
+    @Published var crossfadeSeconds: Double = 0
+    @Published var sortOrder: SongSortOrder = .newest
+
+    private var activeContextSongs: [SongItem] = []
+    private var wasPlayingBeforeInterruption = false
+    private var isCrossfadingOut = false
 
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
+    private let timePitchNode = AVAudioUnitTimePitch()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 5)
     private var audioFile: AVAudioFile?
     private var sampleRate: Double = 44100
@@ -94,18 +112,29 @@ final class MusicPlayerManager: ObservableObject {
     private var playbackToken = UUID()
     private var timer: Timer?
     private var sleepTimer: Timer?
+    private var fadeTimer: Timer?
 
     private let songsKey = "muzikcalar.songs.v1"
     private let playlistsKey = "muzikcalar.playlists.v1"
     private let eqKey = "muzikcalar.eq.v1"
     private let lastSongKey = "muzikcalar.lastSongID.v1"
     private let lastPosKey = "muzikcalar.lastPosition.v1"
+    private let crossfadeKey = "muzikcalar.crossfade.v1"
+    private let sortKey = "muzikcalar.sort.v1"
 
     init() {
         setupAudioSession()
         setupEngine()
         setupRemoteCommands()
+        setupAudioNotifications()
         loadSavedData()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        fadeTimer?.invalidate()
+        timer?.invalidate()
+        sleepTimer?.invalidate()
     }
 
     private func setupAudioSession() {
@@ -114,9 +143,123 @@ final class MusicPlayerManager: ObservableObject {
         try? session.setActive(true)
     }
 
+    private func setupAudioNotifications() {
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleEngineConfigChange(_:)),
+            name: .AVAudioEngineConfigurationChange,
+            object: engine
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleSecondaryAudioHint(_:)),
+            name: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            switch type {
+            case .began:
+                self.wasPlayingBeforeInterruption = self.isPlaying
+                if self.isPlaying {
+                    self.playerNode.pause()
+                    self.isPlaying = false
+                    self.stopTimer()
+                    self.saveResumePosition()
+                    self.updateNowPlayingInfo()
+                }
+            case .ended:
+                let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                if options.contains(.shouldResume) && self.wasPlayingBeforeInterruption {
+                    self.setupAudioSession()
+                    if !self.engine.isRunning { try? self.engine.start() }
+                    self.playerNode.volume = 1.0
+                    self.playerNode.play()
+                    self.isPlaying = true
+                    self.startTimer()
+                    self.updateNowPlayingInfo()
+                }
+                self.wasPlayingBeforeInterruption = false
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    @objc private func handleRouteChange(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let reasonValue = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
+
+        if reason == .oldDeviceUnavailable {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if self.isPlaying {
+                    self.playerNode.pause()
+                    self.isPlaying = false
+                    self.stopTimer()
+                    self.saveResumePosition()
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+    }
+
+    @objc private func handleEngineConfigChange(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.isPlaying && !self.engine.isRunning {
+                self.setupAudioSession()
+                try? self.engine.start()
+                if self.hasScheduledCurrent {
+                    self.playerNode.play()
+                }
+            }
+        }
+    }
+
+    @objc private func handleSecondaryAudioHint(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeValue = info[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
+              let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: typeValue) else { return }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if type == .begin {
+                self.playerNode.volume = 0.25
+            } else {
+                self.playerNode.volume = 1.0
+            }
+        }
+    }
+
     private func setupEngine() {
         engine.attach(playerNode)
+        engine.attach(timePitchNode)
         engine.attach(eqNode)
+
+        timePitchNode.rate = playbackRate
 
         for i in 0..<5 {
             let band = eqNode.bands[i]
@@ -127,7 +270,8 @@ final class MusicPlayerManager: ObservableObject {
             band.bypass = false
         }
 
-        engine.connect(playerNode, to: eqNode, format: nil)
+        engine.connect(playerNode, to: timePitchNode, format: nil)
+        engine.connect(timePitchNode, to: eqNode, format: nil)
         engine.connect(eqNode, to: engine.mainMixerNode, format: nil)
         try? engine.start()
     }
@@ -151,6 +295,64 @@ final class MusicPlayerManager: ObservableObject {
         for i in 0..<5 {
             eqNode.bands[i].gain = eqGains[i]
         }
+        let maxBoost = eqGains.max() ?? 0
+        eqNode.globalGain = maxBoost > 0 ? -min(maxBoost * 0.55, 6.0) : 0
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = max(0.5, min(rate, 2.0))
+        playbackRate = clamped
+        timePitchNode.rate = clamped
+        updateNowPlayingInfo()
+    }
+
+    func skip(by seconds: TimeInterval) {
+        guard currentSong != nil, duration > 0 else { return }
+        seek(to: currentTime + seconds)
+    }
+
+    func setCrossfade(_ seconds: Double) {
+        crossfadeSeconds = seconds
+        UserDefaults.standard.set(seconds, forKey: crossfadeKey)
+    }
+
+    func setSortOrder(_ order: SongSortOrder) {
+        sortOrder = order
+        UserDefaults.standard.set(order.rawValue, forKey: sortKey)
+    }
+
+    func sortedSongs(from source: [SongItem]) -> [SongItem] {
+        switch sortOrder {
+        case .newest:
+            return source.sorted { ($0.addedAt ?? .distantPast) > ($1.addedAt ?? .distantPast) }
+        case .titleAZ:
+            return source.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .artistAZ:
+            return source.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+        case .durationDesc:
+            return source.sorted { $0.duration > $1.duration }
+        }
+    }
+
+    func updateSongMetadata(songID: UUID, title: String, artist: String) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, let idx = songs.firstIndex(where: { $0.id == songID }) else { return }
+
+        songs[idx].title = cleanTitle
+        songs[idx].artist = cleanArtist.isEmpty ? "Bilinmeyen Sanatçı" : cleanArtist
+
+        if currentSong?.id == songID {
+            currentSong = songs[idx]
+            updateNowPlayingInfo()
+        }
+        if let qIdx = upNextQueue.firstIndex(where: { $0.id == songID }) {
+            upNextQueue[qIdx] = songs[idx]
+        }
+        if let cIdx = activeContextSongs.firstIndex(where: { $0.id == songID }) {
+            activeContextSongs[cIdx] = songs[idx]
+        }
+        saveSongs()
     }
 
     func importAudioFiles(urls: [URL]) {
@@ -192,7 +394,8 @@ final class MusicPlayerManager: ObservableObject {
             duration: trackDuration,
             isFavorite: false,
             lyricsText: nil,
-            artworkFileName: nil
+            artworkFileName: nil,
+            addedAt: Date()
         )
         songs.append(newSong)
         saveSongs()
@@ -248,6 +451,7 @@ final class MusicPlayerManager: ObservableObject {
 
         if currentSong?.id == songID {
             playbackToken = UUID()
+            fadeTimer?.invalidate()
             playerNode.stop()
             stopTimer()
             isPlaying = false
@@ -265,6 +469,7 @@ final class MusicPlayerManager: ObservableObject {
             try? FileManager.default.removeItem(at: artURL)
         }
         songs.remove(at: idx)
+        activeContextSongs.removeAll { $0.id == songID }
         upNextQueue.removeAll { $0.id == songID }
         for pIdx in playlists.indices {
             playlists[pIdx].songIDs.removeAll { $0 == songID }
@@ -283,16 +488,28 @@ final class MusicPlayerManager: ObservableObject {
         saveSongs()
     }
 
-    func play(song: SongItem) {
+    func play(song: SongItem, context: [SongItem]? = nil, useFadeIn: Bool = false) {
+        if let ctx = context, !ctx.isEmpty {
+            activeContextSongs = ctx
+        } else if activeContextSongs.isEmpty {
+            activeContextSongs = songs
+        }
+
         guard let file = try? AVAudioFile(forReading: song.fileURL) else { return }
         playbackToken = UUID()
+        isCrossfadingOut = false
+        fadeTimer?.invalidate()
         playerNode.stop()
         engine.stop()
 
+        setupAudioSession()
         engine.disconnectNodeOutput(playerNode)
+        engine.disconnectNodeOutput(timePitchNode)
         engine.disconnectNodeOutput(eqNode)
-        engine.connect(playerNode, to: eqNode, format: file.processingFormat)
+        engine.connect(playerNode, to: timePitchNode, format: file.processingFormat)
+        engine.connect(timePitchNode, to: eqNode, format: file.processingFormat)
         engine.connect(eqNode, to: engine.mainMixerNode, format: file.processingFormat)
+        timePitchNode.rate = playbackRate
 
         audioFile = file
         sampleRate = file.processingFormat.sampleRate
@@ -312,21 +529,47 @@ final class MusicPlayerManager: ObservableObject {
                 self.handleTrackFinished()
             }
         }
-        playerNode.play()
+
+        if useFadeIn && crossfadeSeconds > 0 {
+            playerNode.volume = 0.05
+            playerNode.play()
+            runVolumeFade(to: 1.0, duration: min(crossfadeSeconds * 0.6, 2.0))
+        } else {
+            playerNode.volume = 1.0
+            playerNode.play()
+        }
+
         isPlaying = true
         startTimer()
         saveResumePosition()
         updateNowPlayingInfo()
     }
 
+    private func runVolumeFade(to target: Float, duration: Double, completion: (() -> Void)? = nil) {
+        fadeTimer?.invalidate()
+        let startVol = playerNode.volume
+        let steps = max(1, Int(duration / 0.05))
+        var step = 0
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            step += 1
+            let progress = min(1.0, Float(step) / Float(steps))
+            self.playerNode.volume = startVol + (target - startVol) * progress
+            if step >= steps {
+                t.invalidate()
+                completion?()
+            }
+        }
+    }
+
     func togglePlayPause() {
         guard let song = currentSong else {
-            if let first = songs.first { play(song: first) }
+            if let first = songs.first { play(song: first, context: songs) }
             return
         }
         if !hasScheduledCurrent {
             let resumeTime = currentTime
-            play(song: song)
+            play(song: song, context: activeContextSongs.isEmpty ? songs : activeContextSongs)
             if resumeTime > 1 && resumeTime < duration - 1 {
                 seek(to: resumeTime)
             }
@@ -338,7 +581,9 @@ final class MusicPlayerManager: ObservableObject {
             stopTimer()
             saveResumePosition()
         } else {
+            setupAudioSession()
             if !engine.isRunning { try? engine.start() }
+            playerNode.volume = 1.0
             playerNode.play()
             isPlaying = true
             startTimer()
@@ -355,7 +600,10 @@ final class MusicPlayerManager: ObservableObject {
 
         let wasPlaying = isPlaying
         playbackToken = UUID()
+        isCrossfadingOut = false
+        fadeTimer?.invalidate()
         playerNode.stop()
+        playerNode.volume = 1.0
         seekOffset = clamped
         currentTime = clamped
         hasScheduledCurrent = true
@@ -376,35 +624,37 @@ final class MusicPlayerManager: ObservableObject {
         updateNowPlayingInfo()
     }
 
-    func playNext() {
+    func playNext(useFadeIn: Bool = false) {
         if !upNextQueue.isEmpty {
             let next = upNextQueue.removeFirst()
-            play(song: next)
+            play(song: next, useFadeIn: useFadeIn)
             return
         }
-        guard !songs.isEmpty else { return }
-        if isShuffle, songs.count > 1 {
-            let others = songs.filter { $0.id != currentSong?.id }
-            if let pick = others.randomElement() { play(song: pick) }
+        let pool = activeContextSongs.isEmpty ? songs : activeContextSongs
+        guard !pool.isEmpty else { return }
+        if isShuffle, pool.count > 1 {
+            let others = pool.filter { $0.id != currentSong?.id }
+            if let pick = others.randomElement() { play(song: pick, useFadeIn: useFadeIn) }
             return
         }
-        if let current = currentSong, let idx = songs.firstIndex(where: { $0.id == current.id }) {
-            let nextIdx = (idx + 1) % songs.count
-            play(song: songs[nextIdx])
-        } else if let first = songs.first {
-            play(song: first)
+        if let current = currentSong, let idx = pool.firstIndex(where: { $0.id == current.id }) {
+            let nextIdx = (idx + 1) % pool.count
+            play(song: pool[nextIdx], useFadeIn: useFadeIn)
+        } else if let first = pool.first {
+            play(song: first, useFadeIn: useFadeIn)
         }
     }
 
     func playPrevious() {
-        guard !songs.isEmpty else { return }
+        let pool = activeContextSongs.isEmpty ? songs : activeContextSongs
+        guard !pool.isEmpty else { return }
         if currentTime > 3 {
             seek(to: 0)
             return
         }
-        if let current = currentSong, let idx = songs.firstIndex(where: { $0.id == current.id }) {
-            let prevIdx = (idx - 1 + songs.count) % songs.count
-            play(song: songs[prevIdx])
+        if let current = currentSong, let idx = pool.firstIndex(where: { $0.id == current.id }) {
+            let prevIdx = (idx - 1 + pool.count) % pool.count
+            play(song: pool[prevIdx])
         }
     }
 
@@ -471,6 +721,11 @@ final class MusicPlayerManager: ObservableObject {
         savePlaylists()
     }
 
+    func deletePlaylists(at offsets: IndexSet) {
+        playlists.remove(atOffsets: offsets)
+        savePlaylists()
+    }
+
     func addSong(_ songID: UUID, to playlistID: UUID) {
         guard let idx = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
         if !playlists[idx].songIDs.contains(songID) {
@@ -486,6 +741,7 @@ final class MusicPlayerManager: ObservableObject {
     }
 
     private func handleTrackFinished() {
+        isCrossfadingOut = false
         if stopAfterCurrentTrack {
             stopAfterCurrentTrack = false
             isPlaying = false
@@ -497,23 +753,34 @@ final class MusicPlayerManager: ObservableObject {
             return
         }
         if isRepeat, let current = currentSong {
-            play(song: current)
+            play(song: current, useFadeIn: crossfadeSeconds > 0)
         } else {
-            playNext()
+            playNext(useFadeIn: crossfadeSeconds > 0)
         }
     }
 
     private func startTimer() {
         stopTimer()
         var tickCount = 0
-        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             guard let self = self, self.isPlaying,
                   let nodeTime = self.playerNode.lastRenderTime,
                   let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) else { return }
             let elapsed = Double(playerTime.sampleTime) / playerTime.sampleRate
             self.currentTime = min(self.duration, self.seekOffset + elapsed)
+
+            let remaining = self.duration - self.currentTime
+            if self.crossfadeSeconds > 0 && !self.isCrossfadingOut && !self.stopAfterCurrentTrack && self.duration > (self.crossfadeSeconds * 2 + 2) && remaining <= self.crossfadeSeconds && remaining > 0.2 {
+                self.isCrossfadingOut = true
+                let fadeDur = max(0.3, remaining - 0.1)
+                self.runVolumeFade(to: 0.05, duration: fadeDur) { [weak self] in
+                    guard let self = self, self.isPlaying else { return }
+                    self.handleTrackFinished()
+                }
+            }
+
             tickCount += 1
-            if tickCount % 7 == 0 {
+            if tickCount % 10 == 0 {
                 self.saveResumePosition()
             }
         }
@@ -574,8 +841,8 @@ final class MusicPlayerManager: ObservableObject {
             MPMediaItemPropertyAlbumTitle: "Müzik Çalar • \(song.fileExtension)",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate)
         ]
         if let img = song.artworkImage ?? UIImage(named: "AppIcon60x60") {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
@@ -637,6 +904,11 @@ final class MusicPlayerManager: ObservableObject {
         if let gains = UserDefaults.standard.array(forKey: eqKey + ".gains") as? [Float], gains.count == 5 {
             eqGains = gains
             syncEQToEngine()
+        }
+        crossfadeSeconds = UserDefaults.standard.double(forKey: crossfadeKey)
+        if let rawSort = UserDefaults.standard.string(forKey: sortKey),
+           let savedSort = SongSortOrder(rawValue: rawSort) {
+            sortOrder = savedSort
         }
         if let lastIDStr = UserDefaults.standard.string(forKey: lastSongKey),
            let lastID = UUID(uuidString: lastIDStr),
