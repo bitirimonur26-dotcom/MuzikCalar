@@ -30,5 +30,7 @@
     <true/>
     <key>UIFileSharingEnabled</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Bilgisayardan Wi-Fi üzerinden müzik dosyası aktarabilmek için yerel ağ erişimi gerekir.</string>
 </dict>
 </plist>

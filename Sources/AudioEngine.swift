@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 struct SongItem: Identifiable, Codable, Equatable {
     let id: UUID
@@ -12,11 +13,24 @@ struct SongItem: Identifiable, Codable, Equatable {
     var duration: TimeInterval
     var isFavorite: Bool
     var lyricsText: String?
+    var artworkFileName: String?
 
     var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MusicFiles")
             .appendingPathComponent(fileName)
+    }
+
+    var artworkURL: URL? {
+        guard let art = artworkFileName else { return nil }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MusicArtworks")
+            .appendingPathComponent(art)
+    }
+
+    var artworkImage: UIImage? {
+        guard let url = artworkURL, let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
     }
 }
 
@@ -35,7 +49,7 @@ struct LyricLine: Identifiable, Equatable {
 struct EQPreset: Identifiable, Equatable {
     let id: String
     let name: String
-    let gains: [Float] // 60Hz, 230Hz, 910Hz, 4kHz, 14kHz
+    let gains: [Float]
 
     static let frequencies: [Float] = [60, 230, 910, 4000, 14000]
     static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "4kHz", "14kHz"]
@@ -57,12 +71,15 @@ struct EQPreset: Identifiable, Equatable {
 final class MusicPlayerManager: ObservableObject {
     @Published var songs: [SongItem] = []
     @Published var playlists: [PlaylistItem] = []
+    @Published var upNextQueue: [SongItem] = []
     @Published var currentSong: SongItem?
     @Published var isPlaying = false
     @Published var currentTime: TimeInterval = 0
     @Published var duration: TimeInterval = 0
     @Published var isShuffle = false
     @Published var isRepeat = false
+    @Published var stopAfterCurrentTrack = false
+    @Published var sleepRemainingSeconds: Int? = nil
     @Published var selectedPresetID: String = "flat"
     @Published var eqGains: [Float] = [0, 0, 0, 0, 0]
     @Published var parsedLyrics: [LyricLine] = []
@@ -73,12 +90,16 @@ final class MusicPlayerManager: ObservableObject {
     private var audioFile: AVAudioFile?
     private var sampleRate: Double = 44100
     private var seekOffset: TimeInterval = 0
+    private var hasScheduledCurrent = false
     private var playbackToken = UUID()
     private var timer: Timer?
+    private var sleepTimer: Timer?
 
     private let songsKey = "muzikcalar.songs.v1"
     private let playlistsKey = "muzikcalar.playlists.v1"
     private let eqKey = "muzikcalar.eq.v1"
+    private let lastSongKey = "muzikcalar.lastSongID.v1"
+    private let lastPosKey = "muzikcalar.lastPosition.v1"
 
     init() {
         setupAudioSession()
@@ -146,29 +167,79 @@ final class MusicPlayerManager: ObservableObject {
             if !FileManager.default.fileExists(atPath: destURL.path) {
                 try? FileManager.default.copyItem(at: url, to: destURL)
             }
+            registerLocalFile(at: destURL)
+        }
+    }
 
-            if songs.contains(where: { $0.fileName == fileName }) { continue }
+    func registerLocalFile(at destURL: URL) {
+        let fileName = destURL.lastPathComponent
+        if songs.contains(where: { $0.fileName == fileName }) { return }
 
-            var trackDuration: TimeInterval = 0
-            if let file = try? AVAudioFile(forReading: destURL) {
-                trackDuration = Double(file.length) / file.processingFormat.sampleRate
+        var trackDuration: TimeInterval = 0
+        if let file = try? AVAudioFile(forReading: destURL) {
+            trackDuration = Double(file.length) / file.processingFormat.sampleRate
+        }
+
+        let songID = UUID()
+        let rawTitle = destURL.deletingPathExtension().lastPathComponent
+        let ext = destURL.pathExtension.uppercased()
+        let newSong = SongItem(
+            id: songID,
+            title: rawTitle,
+            artist: "Yerel Dosya",
+            fileName: fileName,
+            fileExtension: ext.isEmpty ? "SES" : ext,
+            duration: trackDuration,
+            isFavorite: false,
+            lyricsText: nil,
+            artworkFileName: nil
+        )
+        songs.append(newSong)
+        saveSongs()
+        extractMetadata(for: songID, url: destURL)
+    }
+
+    private func extractMetadata(for songID: UUID, url: URL) {
+        Task {
+            let asset = AVURLAsset(url: url)
+            guard let items = try? await asset.load(.commonMetadata) else { return }
+
+            var foundTitle: String?
+            var foundArtist: String?
+            var foundArtFile: String?
+
+            if let titleItem = items.first(where: { $0.commonKey == .commonKeyTitle }),
+               let val = try? await titleItem.load(.stringValue), !val.isEmpty {
+                foundTitle = val
+            }
+            if let artistItem = items.first(where: { $0.commonKey == .commonKeyArtist }),
+               let val = try? await artistItem.load(.stringValue), !val.isEmpty {
+                foundArtist = val
+            }
+            if let artItem = items.first(where: { $0.commonKey == .commonKeyArtwork }),
+               let data = try? await artItem.load(.dataValue) {
+                let artDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("MusicArtworks")
+                try? FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
+                let artName = "\(songID.uuidString).jpg"
+                let artURL = artDir.appendingPathComponent(artName)
+                if (try? data.write(to: artURL)) != nil {
+                    foundArtFile = artName
+                }
             }
 
-            let rawTitle = url.deletingPathExtension().lastPathComponent
-            let ext = url.pathExtension.uppercased()
-            let newSong = SongItem(
-                id: UUID(),
-                title: rawTitle,
-                artist: "Yerel Dosya",
-                fileName: fileName,
-                fileExtension: ext.isEmpty ? "SES" : ext,
-                duration: trackDuration,
-                isFavorite: false,
-                lyricsText: nil
-            )
-            songs.append(newSong)
+            await MainActor.run {
+                guard let idx = self.songs.firstIndex(where: { $0.id == songID }) else { return }
+                if let t = foundTitle { self.songs[idx].title = t }
+                if let a = foundArtist { self.songs[idx].artist = a }
+                if let art = foundArtFile { self.songs[idx].artworkFileName = art }
+                if self.currentSong?.id == songID {
+                    self.currentSong = self.songs[idx]
+                    self.updateNowPlayingInfo()
+                }
+                self.saveSongs()
+            }
         }
-        saveSongs()
     }
 
     func deleteSong(songID: UUID) {
@@ -180,15 +251,21 @@ final class MusicPlayerManager: ObservableObject {
             playerNode.stop()
             stopTimer()
             isPlaying = false
+            hasScheduledCurrent = false
             currentSong = nil
             currentTime = 0
             duration = 0
             audioFile = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            UserDefaults.standard.removeObject(forKey: lastSongKey)
         }
 
         try? FileManager.default.removeItem(at: removed.fileURL)
+        if let artURL = removed.artworkURL {
+            try? FileManager.default.removeItem(at: artURL)
+        }
         songs.remove(at: idx)
+        upNextQueue.removeAll { $0.id == songID }
         for pIdx in playlists.indices {
             playlists[pIdx].songIDs.removeAll { $0 == songID }
         }
@@ -212,7 +289,6 @@ final class MusicPlayerManager: ObservableObject {
         playerNode.stop()
         engine.stop()
 
-        // Farklı örnekleme hızı (MP3 44.1kHz vs FLAC 48/96kHz) geçişlerinde ses bozulmasını önler
         engine.disconnectNodeOutput(playerNode)
         engine.disconnectNodeOutput(eqNode)
         engine.connect(playerNode, to: eqNode, format: file.processingFormat)
@@ -223,6 +299,7 @@ final class MusicPlayerManager: ObservableObject {
         duration = Double(file.length) / sampleRate
         seekOffset = 0
         currentTime = 0
+        hasScheduledCurrent = true
         currentSong = song
         parsedLyrics = Self.parseLRC(song.lyricsText ?? "")
 
@@ -238,18 +315,28 @@ final class MusicPlayerManager: ObservableObject {
         playerNode.play()
         isPlaying = true
         startTimer()
+        saveResumePosition()
         updateNowPlayingInfo()
     }
 
     func togglePlayPause() {
-        guard currentSong != nil else {
+        guard let song = currentSong else {
             if let first = songs.first { play(song: first) }
+            return
+        }
+        if !hasScheduledCurrent {
+            let resumeTime = currentTime
+            play(song: song)
+            if resumeTime > 1 && resumeTime < duration - 1 {
+                seek(to: resumeTime)
+            }
             return
         }
         if isPlaying {
             playerNode.pause()
             isPlaying = false
             stopTimer()
+            saveResumePosition()
         } else {
             if !engine.isRunning { try? engine.start() }
             playerNode.play()
@@ -271,6 +358,7 @@ final class MusicPlayerManager: ObservableObject {
         playerNode.stop()
         seekOffset = clamped
         currentTime = clamped
+        hasScheduledCurrent = true
 
         let token = playbackToken
         playerNode.scheduleSegment(file, startingFrame: startFrame, frameCount: remaining, at: nil) { [weak self] in
@@ -284,10 +372,16 @@ final class MusicPlayerManager: ObservableObject {
             playerNode.play()
             isPlaying = true
         }
+        saveResumePosition()
         updateNowPlayingInfo()
     }
 
     func playNext() {
+        if !upNextQueue.isEmpty {
+            let next = upNextQueue.removeFirst()
+            play(song: next)
+            return
+        }
         guard !songs.isEmpty else { return }
         if isShuffle, songs.count > 1 {
             let others = songs.filter { $0.id != currentSong?.id }
@@ -311,6 +405,55 @@ final class MusicPlayerManager: ObservableObject {
         if let current = currentSong, let idx = songs.firstIndex(where: { $0.id == current.id }) {
             let prevIdx = (idx - 1 + songs.count) % songs.count
             play(song: songs[prevIdx])
+        }
+    }
+
+    func playNextUp(_ song: SongItem) {
+        upNextQueue.removeAll { $0.id == song.id }
+        upNextQueue.insert(song, at: 0)
+    }
+
+    func addToQueue(_ song: SongItem) {
+        upNextQueue.append(song)
+    }
+
+    func moveQueue(fromOffsets: IndexSet, toOffset: Int) {
+        upNextQueue.move(fromOffsets: fromOffsets, toOffset: toOffset)
+    }
+
+    func removeFromQueue(atOffsets: IndexSet) {
+        upNextQueue.remove(atOffsets: atOffsets)
+    }
+
+    func queueNextPlaylist() {
+        guard !playlists.isEmpty else { return }
+        let firstList = playlists[0]
+        let listSongs = songs.filter { firstList.songIDs.contains($0.id) }
+        for s in listSongs where s.id != currentSong?.id {
+            if !upNextQueue.contains(where: { $0.id == s.id }) {
+                upNextQueue.append(s)
+            }
+        }
+    }
+
+    func setSleepTimer(minutes: Int?) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        guard let mins = minutes, mins > 0 else {
+            sleepRemainingSeconds = nil
+            return
+        }
+        sleepRemainingSeconds = mins * 60
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, let rem = self.sleepRemainingSeconds else { return }
+            if rem <= 1 {
+                self.sleepTimer?.invalidate()
+                self.sleepTimer = nil
+                self.sleepRemainingSeconds = nil
+                if self.isPlaying { self.togglePlayPause() }
+            } else {
+                self.sleepRemainingSeconds = rem - 1
+            }
         }
     }
 
@@ -343,6 +486,16 @@ final class MusicPlayerManager: ObservableObject {
     }
 
     private func handleTrackFinished() {
+        if stopAfterCurrentTrack {
+            stopAfterCurrentTrack = false
+            isPlaying = false
+            hasScheduledCurrent = false
+            stopTimer()
+            currentTime = 0
+            saveResumePosition()
+            updateNowPlayingInfo()
+            return
+        }
         if isRepeat, let current = currentSong {
             play(song: current)
         } else {
@@ -352,12 +505,17 @@ final class MusicPlayerManager: ObservableObject {
 
     private func startTimer() {
         stopTimer()
+        var tickCount = 0
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             guard let self = self, self.isPlaying,
                   let nodeTime = self.playerNode.lastRenderTime,
                   let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) else { return }
             let elapsed = Double(playerTime.sampleTime) / playerTime.sampleRate
             self.currentTime = min(self.duration, self.seekOffset + elapsed)
+            tickCount += 1
+            if tickCount % 7 == 0 {
+                self.saveResumePosition()
+            }
         }
     }
 
@@ -368,33 +526,61 @@ final class MusicPlayerManager: ObservableObject {
 
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             if self?.isPlaying == false { self?.togglePlayPause() }
             return .success
         }
+
+        center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
             if self?.isPlaying == true { self?.togglePlayPause() }
             return .success
         }
+
+        center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
             self?.playNext()
             return .success
         }
+
+        center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
             self?.playPrevious()
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seek(to: posEvent.positionTime)
+            return .success
+        }
+
+        center.bookmarkCommand.isEnabled = true
+        center.bookmarkCommand.localizedTitle = "Çalma Listesini Sıraya Ekle"
+        center.bookmarkCommand.addTarget { [weak self] _ in
+            self?.queueNextPlaylist()
             return .success
         }
     }
 
     private func updateNowPlayingInfo() {
         guard let song = currentSong else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.title,
             MPMediaItemPropertyArtist: song.artist,
+            MPMediaItemPropertyAlbumTitle: "Müzik Çalar • \(song.fileExtension)",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
+        if let img = song.artworkImage ?? UIImage(named: "AppIcon60x60") {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     static func parseLRC(_ text: String) -> [LyricLine] {
@@ -410,6 +596,13 @@ final class MusicPlayerManager: ObservableObject {
             }
         }
         return lines.sorted { $0.time < $1.time }
+    }
+
+    private func saveResumePosition() {
+        if let id = currentSong?.id {
+            UserDefaults.standard.set(id.uuidString, forKey: lastSongKey)
+            UserDefaults.standard.set(currentTime, forKey: lastPosKey)
+        }
     }
 
     private func saveSongs() {
@@ -444,6 +637,16 @@ final class MusicPlayerManager: ObservableObject {
         if let gains = UserDefaults.standard.array(forKey: eqKey + ".gains") as? [Float], gains.count == 5 {
             eqGains = gains
             syncEQToEngine()
+        }
+        if let lastIDStr = UserDefaults.standard.string(forKey: lastSongKey),
+           let lastID = UUID(uuidString: lastIDStr),
+           let savedSong = songs.first(where: { $0.id == lastID }) {
+            let savedPos = UserDefaults.standard.double(forKey: lastPosKey)
+            currentSong = savedSong
+            duration = savedSong.duration
+            currentTime = min(savedPos, savedSong.duration)
+            parsedLyrics = Self.parseLRC(savedSong.lyricsText ?? "")
+            hasScheduledCurrent = false
         }
     }
 }

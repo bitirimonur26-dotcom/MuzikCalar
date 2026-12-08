@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var showFileImporter = false
     @State private var showNowPlaying = false
+    @State private var showWifiSheet = false
     @State private var searchText = ""
 
     var body: some View {
@@ -20,7 +21,8 @@ struct ContentView: View {
                     player: player,
                     themeModeRaw: $themeModeRaw,
                     searchText: $searchText,
-                    showFileImporter: $showFileImporter
+                    showFileImporter: $showFileImporter,
+                    showWifiSheet: $showWifiSheet
                 )
                 .tag(0)
                 .tabItem { Label("Kütüphane", systemImage: "music.note.house.fill") }
@@ -55,6 +57,36 @@ struct ContentView: View {
         .sheet(isPresented: $showNowPlaying) {
             NowPlayingSheet(player: player)
         }
+        .sheet(isPresented: $showWifiSheet) {
+            WifiTransferSheet(player: player)
+        }
+    }
+}
+
+struct ArtworkThumb: View {
+    let song: SongItem?
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    var isActive: Bool = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            if let img = song?.artworkImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(isActive ? AppTheme.accent : AppTheme.cardElevated(scheme))
+                    .frame(width: size, height: size)
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.4))
+                    .foregroundStyle(isActive ? .white : AppTheme.accent)
+            }
+        }
     }
 }
 
@@ -63,13 +95,17 @@ struct LibraryView: View {
     @Binding var themeModeRaw: String
     @Binding var searchText: String
     @Binding var showFileImporter: Bool
+    @Binding var showWifiSheet: Bool
     @Environment(\.colorScheme) private var scheme
 
     var filteredSongs: [SongItem] {
         if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
             return player.songs
         }
-        return player.songs.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+        return player.songs.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText) ||
+            $0.artist.localizedCaseInsensitiveContains(searchText)
+        }
     }
 
     var body: some View {
@@ -85,21 +121,34 @@ struct LibraryView: View {
                         Text("Henüz şarkı eklenmedi")
                             .font(.title3.bold())
                             .foregroundStyle(AppTheme.textPrimary(scheme))
-                        Text("iPhone Dosyalar veya iCloud Drive üzerinden MP3, FLAC veya WAV ekleyebilirsin.")
+                        Text("iPhone Dosyalar'dan veya Wi-Fi üzerinden PC'den MP3, FLAC veya WAV gönderebilirsin.")
                             .font(.subheadline)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(AppTheme.textSecondary(scheme))
                             .padding(.horizontal, 32)
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("Dosyalardan Müzik Ekle", systemImage: "plus.circle.fill")
-                                .font(.headline)
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 12)
-                                .background(AppTheme.accent)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                        HStack(spacing: 12) {
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Label("Dosyalardan", systemImage: "folder.fill")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .background(AppTheme.accent)
+                                    .foregroundStyle(.white)
+                                    .clipShape(Capsule())
+                            }
+                            Button {
+                                showWifiSheet = true
+                            } label: {
+                                Label("Wi-Fi Aktar", systemImage: "wifi")
+                                    .font(.subheadline.bold())
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 11)
+                                    .background(AppTheme.card(scheme))
+                                    .foregroundStyle(AppTheme.textPrimary(scheme))
+                                    .clipShape(Capsule())
+                            }
                         }
                     }
                 } else {
@@ -115,7 +164,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Kütüphane")
-            .searchable(text: $searchText, prompt: "Şarkı ara...")
+            .searchable(text: $searchText, prompt: "Şarkı veya sanatçı ara...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -136,8 +185,17 @@ struct LibraryView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showFileImporter = true
+                    Menu {
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("Dosyalardan Seç", systemImage: "folder")
+                        }
+                        Button {
+                            showWifiSheet = true
+                        } label: {
+                            Label("PC'den Wi-Fi ile Gönder", systemImage: "wifi")
+                        }
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
@@ -159,13 +217,7 @@ struct SongRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(isCurrent ? AppTheme.accent : AppTheme.cardElevated(scheme))
-                    .frame(width: 46, height: 46)
-                Image(systemName: isCurrent && player.isPlaying ? "waveform" : "music.note")
-                    .foregroundStyle(isCurrent ? .white : AppTheme.accent)
-            }
+            ArtworkThumb(song: song, size: 46, cornerRadius: 10, isActive: isCurrent)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(song.title)
@@ -180,7 +232,11 @@ struct SongRowView: View {
                         .background(AppTheme.accent.opacity(0.16))
                         .foregroundStyle(AppTheme.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
-                    Text(formatTime(song.duration))
+                    Text(song.artist)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .lineLimit(1)
+                    Text("• \(formatTime(song.duration))")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary(scheme))
                 }
@@ -196,9 +252,23 @@ struct SongRowView: View {
             }
 
             Menu {
-                ForEach(player.playlists) { list in
-                    Button("Listeye Ekle: \(list.name)") {
-                        player.addSong(song.id, to: list.id)
+                Button {
+                    player.playNextUp(song)
+                } label: {
+                    Label("Bundan Sonra Çal", systemImage: "text.insert")
+                }
+                Button {
+                    player.addToQueue(song)
+                } label: {
+                    Label("Sıraya Ekle", systemImage: "text.append")
+                }
+                if !player.playlists.isEmpty {
+                    Menu("Listeye Ekle") {
+                        ForEach(player.playlists) { list in
+                            Button(list.name) {
+                                player.addSong(song.id, to: list.id)
+                            }
+                        }
                     }
                 }
                 if let pID = playlistID {
@@ -232,22 +302,17 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(AppTheme.accent.opacity(0.2))
-                    .frame(width: 40, height: 40)
-                Image(systemName: "music.note")
-                    .foregroundStyle(AppTheme.accent)
-            }
+            ArtworkThumb(song: player.currentSong, size: 40, cornerRadius: 8, isActive: true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.currentSong?.title ?? "")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.textPrimary(scheme))
                     .lineLimit(1)
-                Text(player.currentSong?.fileExtension ?? "")
+                Text(player.currentSong?.artist ?? "")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.textSecondary(scheme))
+                    .lineLimit(1)
             }
 
             Spacer()
@@ -284,6 +349,7 @@ struct NowPlayingSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var showEQSheet = false
+    @State private var showQueueSheet = false
     @State private var isDraggingSlider = false
     @State private var dragTime: TimeInterval = 0
 
@@ -291,7 +357,7 @@ struct NowPlayingSheet: View {
         ZStack {
             AppTheme.background(scheme).ignoresSafeArea()
 
-            VStack(spacing: 22) {
+            VStack(spacing: 20) {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down")
@@ -303,31 +369,66 @@ struct NowPlayingSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textSecondary(scheme))
                     Spacer()
-                    Button { showEQSheet = true } label: {
-                        Image(systemName: "slider.vertical.3")
+                    Menu {
+                        Button("15 Dakika") { player.setSleepTimer(minutes: 15) }
+                        Button("30 Dakika") { player.setSleepTimer(minutes: 30) }
+                        Button("45 Dakika") { player.setSleepTimer(minutes: 45) }
+                        Button("60 Dakika") { player.setSleepTimer(minutes: 60) }
+                        Button {
+                            player.stopAfterCurrentTrack.toggle()
+                        } label: {
+                            Label("Bu Şarkıdan Sonra Dur", systemImage: player.stopAfterCurrentTrack ? "checkmark" : "stop.circle")
+                        }
+                        if player.sleepRemainingSeconds != nil {
+                            Button("Zamanlayıcıyı Kapat", role: .destructive) {
+                                player.setSleepTimer(minutes: nil)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: (player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? "moon.zzz.fill" : "moon.zzz")
                             .font(.title3)
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle((player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? AppTheme.accent : AppTheme.textSecondary(scheme))
                     }
                 }
                 .padding(.top, 8)
 
+                if let sec = player.sleepRemainingSeconds {
+                    Text("Uyku sayacı: \(sec / 60):\(String(format: "%02d", sec % 60))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(AppTheme.accent)
+                } else if player.stopAfterCurrentTrack {
+                    Text("Bu şarkı bitince duracak")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.accent)
+                }
+
                 Spacer()
 
-                ZStack {
-                    RoundedRectangle(cornerRadius: 28)
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.accent, Color.purple.opacity(0.85)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 240, height: 240)
-                        .shadow(color: AppTheme.accent.opacity(0.35), radius: 24, y: 12)
-                    Image(systemName: "music.quarternote.3")
-                        .font(.system(size: 76))
-                        .foregroundStyle(.white.opacity(0.92))
+                Group {
+                    if let img = player.currentSong?.artworkImage {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 240, height: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: 28))
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 28)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [AppTheme.accent, Color.purple.opacity(0.85)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 240, height: 240)
+                            Image(systemName: "music.quarternote.3")
+                                .font(.system(size: 76))
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                    }
                 }
+                .shadow(color: AppTheme.accent.opacity(0.32), radius: 22, y: 10)
 
                 Spacer()
 
@@ -337,9 +438,10 @@ struct NowPlayingSheet: View {
                             .font(.title2.bold())
                             .foregroundStyle(AppTheme.textPrimary(scheme))
                             .lineLimit(1)
-                        Text(player.currentSong?.fileExtension ?? "")
+                        Text("\(player.currentSong?.artist ?? "") • \(player.currentSong?.fileExtension ?? "")")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.accent)
+                            .lineLimit(1)
                     }
                     Spacer()
                     if let song = player.currentSong {
@@ -411,16 +513,30 @@ struct NowPlayingSheet: View {
                     }
                 }
 
-                Button {
-                    showEQSheet = true
-                } label: {
-                    Label("Ekolayzır (10 Ayar) & Şarkı Sözleri", systemImage: "waveform.and.magnifyingglass")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(AppTheme.card(scheme))
-                        .foregroundStyle(AppTheme.textPrimary(scheme))
-                        .clipShape(Capsule())
+                HStack(spacing: 12) {
+                    Button {
+                        showEQSheet = true
+                    } label: {
+                        Label("EQ & Sözler", systemImage: "slider.vertical.3")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.card(scheme))
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                            .clipShape(Capsule())
+                    }
+
+                    Button {
+                        showQueueSheet = true
+                    } label: {
+                        Label("Sıradaki (\(player.upNextQueue.count))", systemImage: "list.bullet")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.card(scheme))
+                            .foregroundStyle(AppTheme.textPrimary(scheme))
+                            .clipShape(Capsule())
+                    }
                 }
                 .padding(.bottom, 12)
             }
@@ -428,6 +544,111 @@ struct NowPlayingSheet: View {
         }
         .sheet(isPresented: $showEQSheet) {
             EqualizerAndLyricsSheet(player: player)
+        }
+        .sheet(isPresented: $showQueueSheet) {
+            QueueSheet(player: player)
+        }
+    }
+}
+
+struct QueueSheet: View {
+    @ObservedObject var player: MusicPlayerManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if player.upNextQueue.isEmpty {
+                    Text("Sırada bekleyen şarkı yok. Kütüphaneden üç noktaya basıp 'Bundan Sonra Çal' diyebilirsin.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(player.upNextQueue) { song in
+                        HStack {
+                            ArtworkThumb(song: song, size: 38, cornerRadius: 8)
+                            VStack(alignment: .leading) {
+                                Text(song.title).font(.subheadline.bold())
+                                Text(song.artist).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .onMove(perform: player.moveQueue)
+                    .onDelete(perform: player.removeFromQueue)
+                }
+            }
+            .navigationTitle("Sıradaki Şarkılar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItem(placement: .topBarTrailing) { Button("Bitti") { dismiss() } }
+            }
+        }
+    }
+}
+
+struct WifiTransferSheet: View {
+    @ObservedObject var player: MusicPlayerManager
+    @StateObject private var server = WifiTransferServer()
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppTheme.background(scheme).ignoresSafeArea()
+                VStack(spacing: 20) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 56))
+                        .foregroundStyle(AppTheme.accent)
+                    Text("PC'den Kablosuz Müzik Aktar")
+                        .font(.title3.bold())
+                        .foregroundStyle(AppTheme.textPrimary(scheme))
+                    Text("iPhone ve bilgisayarın aynı Wi-Fi ağındayken aşağıdaki adresi bilgisayar tarayıcına yaz:")
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                        .padding(.horizontal)
+
+                    if server.isRunning {
+                        Text(server.serverURL)
+                            .font(.title3.monospaced().bold())
+                            .padding()
+                            .background(AppTheme.card(scheme))
+                            .foregroundStyle(AppTheme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .textSelection(.enabled)
+                    } else {
+                        ProgressView("Sunucu başlatılıyor...")
+                    }
+
+                    if !server.lastReceivedFile.isEmpty {
+                        Label("Son alınan: \(server.lastReceivedFile)", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.green)
+                    }
+
+                    Text("Aktarım bitene kadar bu ekranı açık tut.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary(scheme))
+                }
+                .padding()
+            }
+            .navigationTitle("Wi-Fi Aktarım")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Kapat") { dismiss() }
+                        .foregroundStyle(AppTheme.accent)
+                }
+            }
+            .onAppear {
+                server.onFileReceived = { url in
+                    player.registerLocalFile(at: url)
+                }
+                server.start()
+            }
+            .onDisappear {
+                server.stop()
+            }
         }
     }
 }
