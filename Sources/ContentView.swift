@@ -152,6 +152,7 @@ struct LibraryView: View {
 struct SongRowView: View {
     @ObservedObject var player: MusicPlayerManager
     let song: SongItem
+    var playlistID: UUID? = nil
     @Environment(\.colorScheme) private var scheme
 
     var isCurrent: Bool { player.currentSong?.id == song.id }
@@ -194,18 +195,24 @@ struct SongRowView: View {
                     .foregroundStyle(song.isFavorite ? AppTheme.accent : AppTheme.textSecondary(scheme))
             }
 
-            if !player.playlists.isEmpty {
-                Menu {
-                    ForEach(player.playlists) { list in
-                        Button("Listeye Ekle: \(list.name)") {
-                            player.addSong(song.id, to: list.id)
-                        }
+            Menu {
+                ForEach(player.playlists) { list in
+                    Button("Listeye Ekle: \(list.name)") {
+                        player.addSong(song.id, to: list.id)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                        .padding(6)
                 }
+                if let pID = playlistID {
+                    Button("Bu Listeden Çıkar", role: .destructive) {
+                        player.removeSong(song.id, from: pID)
+                    }
+                }
+                Button("Kütüphaneden Sil", role: .destructive) {
+                    player.deleteSong(songID: song.id)
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                    .padding(6)
             }
         }
         .padding(10)
@@ -277,6 +284,8 @@ struct NowPlayingSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var showEQSheet = false
+    @State private var isDraggingSlider = false
+    @State private var dragTime: TimeInterval = 0
 
     var body: some View {
         ZStack {
@@ -347,15 +356,21 @@ struct NowPlayingSheet: View {
                 VStack(spacing: 6) {
                     Slider(
                         value: Binding(
-                            get: { player.currentTime },
-                            set: { player.seek(to: $0) }
+                            get: { isDraggingSlider ? dragTime : player.currentTime },
+                            set: { dragTime = $0 }
                         ),
-                        in: 0...max(player.duration, 1)
+                        in: 0...max(player.duration, 1),
+                        onEditingChanged: { editing in
+                            isDraggingSlider = editing
+                            if !editing {
+                                player.seek(to: dragTime)
+                            }
+                        }
                     )
                     .tint(AppTheme.accent)
 
                     HStack {
-                        Text(formatTime(player.currentTime))
+                        Text(formatTime(isDraggingSlider ? dragTime : player.currentTime))
                         Spacer()
                         Text(formatTime(player.duration))
                     }
@@ -440,7 +455,6 @@ struct EqualizerAndLyricsSheet: View {
                     if mode == 0 {
                         ScrollView {
                             VStack(spacing: 18) {
-                                // 5 Bant Görsel Önizleme
                                 HStack(alignment: .bottom, spacing: 18) {
                                     ForEach(0..<5, id: \.self) { i in
                                         VStack(spacing: 6) {
@@ -464,7 +478,6 @@ struct EqualizerAndLyricsSheet: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                 .padding(.horizontal)
 
-                                // 10 Hazır Stil Seçimi
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 10) {
                                         ForEach(EQPreset.allPresets) { preset in
@@ -484,7 +497,6 @@ struct EqualizerAndLyricsSheet: View {
                                     .padding(.horizontal)
                                 }
 
-                                // Elle İnce Ayar Kaydırıcıları
                                 VStack(spacing: 12) {
                                     ForEach(0..<5, id: \.self) { i in
                                         HStack {
@@ -612,7 +624,7 @@ struct PlaylistsView: View {
                     List {
                         ForEach(player.playlists) { playlist in
                             NavigationLink(playlist.name) {
-                                PlaylistDetailView(player: player, playlist: playlist)
+                                PlaylistDetailView(player: player, playlistID: playlist.id)
                             }
                         }
                     }
@@ -643,22 +655,28 @@ struct PlaylistsView: View {
 
 struct PlaylistDetailView: View {
     @ObservedObject var player: MusicPlayerManager
-    let playlist: PlaylistItem
+    let playlistID: UUID
     @Environment(\.colorScheme) private var scheme
+
+    var playlist: PlaylistItem? {
+        player.playlists.first { $0.id == playlistID }
+    }
 
     var body: some View {
         ZStack {
             AppTheme.background(scheme).ignoresSafeArea()
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(player.songs.filter { playlist.songIDs.contains($0.id) }) { song in
-                        SongRowView(player: player, song: song)
+            if let playlist = playlist {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(player.songs.filter { playlist.songIDs.contains($0.id) }) { song in
+                            SongRowView(player: player, song: song, playlistID: playlist.id)
+                        }
                     }
+                    .padding()
                 }
-                .padding()
             }
         }
-        .navigationTitle(playlist.name)
+        .navigationTitle(playlist?.name ?? "Liste")
     }
 }
 

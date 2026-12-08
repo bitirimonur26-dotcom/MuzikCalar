@@ -171,6 +171,31 @@ final class MusicPlayerManager: ObservableObject {
         saveSongs()
     }
 
+    func deleteSong(songID: UUID) {
+        guard let idx = songs.firstIndex(where: { $0.id == songID }) else { return }
+        let removed = songs[idx]
+
+        if currentSong?.id == songID {
+            playbackToken = UUID()
+            playerNode.stop()
+            stopTimer()
+            isPlaying = false
+            currentSong = nil
+            currentTime = 0
+            duration = 0
+            audioFile = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
+
+        try? FileManager.default.removeItem(at: removed.fileURL)
+        songs.remove(at: idx)
+        for pIdx in playlists.indices {
+            playlists[pIdx].songIDs.removeAll { $0 == songID }
+        }
+        saveSongs()
+        savePlaylists()
+    }
+
     func attachLyrics(to songID: UUID, lrcContent: String) {
         guard let idx = songs.firstIndex(where: { $0.id == songID }) else { return }
         songs[idx].lyricsText = lrcContent
@@ -185,6 +210,13 @@ final class MusicPlayerManager: ObservableObject {
         guard let file = try? AVAudioFile(forReading: song.fileURL) else { return }
         playbackToken = UUID()
         playerNode.stop()
+        engine.stop()
+
+        // Farklı örnekleme hızı (MP3 44.1kHz vs FLAC 48/96kHz) geçişlerinde ses bozulmasını önler
+        engine.disconnectNodeOutput(playerNode)
+        engine.disconnectNodeOutput(eqNode)
+        engine.connect(playerNode, to: eqNode, format: file.processingFormat)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: file.processingFormat)
 
         audioFile = file
         sampleRate = file.processingFormat.sampleRate
@@ -194,7 +226,7 @@ final class MusicPlayerManager: ObservableObject {
         currentSong = song
         parsedLyrics = Self.parseLRC(song.lyricsText ?? "")
 
-        if !engine.isRunning { try? engine.start() }
+        try? engine.start()
 
         let token = playbackToken
         playerNode.scheduleFile(file, at: nil) { [weak self] in
@@ -248,6 +280,7 @@ final class MusicPlayerManager: ObservableObject {
             }
         }
         if wasPlaying {
+            if !engine.isRunning { try? engine.start() }
             playerNode.play()
             isPlaying = true
         }
@@ -301,6 +334,12 @@ final class MusicPlayerManager: ObservableObject {
             playlists[idx].songIDs.append(songID)
             savePlaylists()
         }
+    }
+
+    func removeSong(_ songID: UUID, from playlistID: UUID) {
+        guard let idx = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        playlists[idx].songIDs.removeAll { $0 == songID }
+        savePlaylists()
     }
 
     private func handleTrackFinished() {
