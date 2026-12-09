@@ -1,1056 +1,1698 @@
 import SwiftUI
+import AVKit
 import UniformTypeIdentifiers
+import CoreImage.CIFilterBuiltins
+
+enum MainListTab: String, CaseIterable, Identifiable {
+    case library = "Kütüphane"
+    case playlists = "Listeler"
+    case studioNotes = "Stüdyo Not"
+    var id: String { rawValue }
+}
+
+// MARK: - Root ContentView (Pro Stüdyo v2.0)
 
 struct ContentView: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Binding var themeModeRaw: String
-    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var design: DesignStore
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var studioManager: StudioManager
+    @StateObject private var wifiServer = WifiTransferServer()
 
-    @State private var selectedTab = 0
-    @State private var showFileImporter = false
-    @State private var showNowPlaying = false
-    @State private var showWifiSheet = false
-    @State private var searchText = ""
+    @State private var activeTab: MainListTab = .library
+    @State private var showSearchDrawer: Bool = false
+    @State private var searchText: String = ""
+    @State private var favOnly: Bool = false
+    @State private var showSortSheet: Bool = false
 
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            AppTheme.background(scheme).ignoresSafeArea()
+    // Navigation & Sheets
+    @State private var showNowPlaying: Bool = false
+    @State private var showQuickCapture: Bool = false
+    @State private var showSettingsSheet: Bool = false
+    @State private var showWifiSheet: Bool = false
+    @State private var showFileImporter: Bool = false
+    @State private var showNewPlaylistCustomizer: Bool = false
 
-            TabView(selection: $selectedTab) {
-                LibraryView(
-                    player: player,
-                    themeModeRaw: $themeModeRaw,
-                    searchText: $searchText,
-                    showFileImporter: $showFileImporter,
-                    showWifiSheet: $showWifiSheet
-                )
-                .tag(0)
-                .tabItem { Label("Kütüphane", systemImage: "music.note.house.fill") }
+    // Active Song / Playlist / Note Modals
+    @State private var menuSong: Song? = nil
+    @State private var infoSong: Song? = nil
+    @State private var addToPlaylistSong: Song? = nil
+    @State private var shareFileURL: URL? = nil
 
-                PlaylistsView(player: player)
-                    .tag(1)
-                    .tabItem { Label("Listeler", systemImage: "music.note.list") }
+    @State private var menuPlaylist: Playlist? = nil
+    @State private var editingPlaylist: Playlist? = nil
+    @State private var selectedPlaylist: Playlist? = nil
 
-                FavoritesView(player: player)
-                    .tag(2)
-                    .tabItem { Label("Favoriler", systemImage: "heart.fill") }
-            }
-            .tint(AppTheme.accent)
-
-            if player.currentSong != nil {
-                MiniPlayerBar(player: player) {
-                    showNowPlaying = true
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 56)
-            }
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                player.importAudioFiles(urls: urls)
-            }
-        }
-        .sheet(isPresented: $showNowPlaying) {
-            NowPlayingSheet(player: player)
-        }
-        .sheet(isPresented: $showWifiSheet) {
-            WifiTransferSheet(player: player)
-        }
-    }
-}
-
-struct ArtworkThumb: View {
-    let song: SongItem?
-    let size: CGFloat
-    let cornerRadius: CGFloat
-    var isActive: Bool = false
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        ZStack {
-            if let img = song?.artworkImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            } else {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(isActive ? AppTheme.accent : AppTheme.cardElevated(scheme))
-                    .frame(width: size, height: size)
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.4))
-                    .foregroundStyle(isActive ? .white : AppTheme.accent)
-            }
-        }
-    }
-}
-
-struct LibraryView: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Binding var themeModeRaw: String
-    @Binding var searchText: String
-    @Binding var showFileImporter: Bool
-    @Binding var showWifiSheet: Bool
-    @Environment(\.colorScheme) private var scheme
-
-    var filteredSongs: [SongItem] {
-        let base = player.sortedSongs(from: player.songs)
-        if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            return base
-        }
-        return base.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText) ||
-            $0.artist.localizedCaseInsensitiveContains(searchText)
-        }
-    }
+    @State private var menuNote: StudioNote? = nil
+    @State private var editingNoteAppearance: StudioNote? = nil
+    @State private var previewNote: StudioNote? = nil
+    @State private var activeStudioModNote: StudioNote? = nil
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AppTheme.background(scheme).ignoresSafeArea()
+            ZStack(alignment: .bottom) {
+                design.bg.ignoresSafeArea()
 
-                if player.songs.isEmpty {
-                    VStack(spacing: 16) {
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: 54))
-                            .foregroundStyle(AppTheme.accent)
-                        Text("Henüz şarkı eklenmedi")
-                            .font(.title3.bold())
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                        Text("iPhone Dosyalar'dan veya Wi-Fi üzerinden PC'den MP3, FLAC veya WAV gönderebilirsin.")
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                            .padding(.horizontal, 32)
-                        HStack(spacing: 12) {
-                            Button {
-                                showFileImporter = true
-                            } label: {
-                                Label("Dosyalardan", systemImage: "folder.fill")
-                                    .font(.subheadline.bold())
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 11)
-                                    .background(AppTheme.accent)
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
-                            }
-                            Button {
-                                showWifiSheet = true
-                            } label: {
-                                Label("Wi-Fi Aktar", systemImage: "wifi")
-                                    .font(.subheadline.bold())
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 11)
-                                    .background(AppTheme.card(scheme))
-                                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                                    .clipShape(Capsule())
+                VStack(spacing: 0) {
+                    // Top Icon Bar (Mode Pill + Reorderable Utility Icons; Wi-Fi next to Settings)
+                    topIconBar
+
+                    if showSearchDrawer {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundColor(design.textSecondary)
+                            TextField("Şarkı veya sanatçı ara...", text: $searchText)
+                                .font(design.font(13.5))
+                                .foregroundColor(design.textPrimary)
+                            if !searchText.isEmpty {
+                                Button { searchText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundColor(design.textSecondary)
+                                }
+                                .buttonStyle(TactilePlainButtonStyle())
                             }
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(design.surface))
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
                     }
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(filteredSongs) { song in
-                                SongRowView(player: player, song: song, contextSongs: filteredSongs)
+
+                    // 3 Tabs: Kütüphane | Listeler | Stüdyo Not
+                    tabStrip
+
+                    // Active Tab Content
+                    if activeTab == .library {
+                        libraryListView
+                    } else if activeTab == .playlists {
+                        playlistsListView
+                    } else {
+                        studioNotesListView
+                    }
+                }
+
+                // Calm Floating "Anlık Stüdyo" Pill (Çevresi Sakin, Göz Önü)
+                VStack(spacing: 10) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            showQuickCapture = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "mic.badge.plus")
+                                    .font(.system(size: 15, weight: .bold))
+                                Text("Anlık Stüdyo")
+                                    .font(design.font(12, weight: .bold))
                             }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.studio, baseSurface: design.studio, radius: 999, isActive: true)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 90)
+                        .buttonStyle(TactilePlainButtonStyle())
+                        .padding(.trailing, 14)
                     }
+
+                    // Bottom Mini Player with Live Listening Progress Bar
+                    miniPlayerBar
+                }
+                .padding(.bottom, design.config.dockedMiniPlayer ? 0 : 8)
+
+                // Status Toast Banner
+                if let msg = audioEngine.statusMessage ?? studioManager.studioStatus {
+                    VStack {
+                        Spacer()
+                        Text(msg)
+                            .font(design.font(12, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(Color.black.opacity(0.84)))
+                            .padding(.bottom, 138)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
-            .navigationTitle("Kütüphane")
-            .searchable(text: $searchText, prompt: "Şarkı veya sanatçı ara...")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 14) {
-                        Menu {
-                            ForEach(AppThemeMode.allCases) { mode in
-                                Button {
-                                    themeModeRaw = mode.rawValue
-                                } label: {
-                                    if themeModeRaw == mode.rawValue {
-                                        Label(mode.rawValue, systemImage: "checkmark")
-                                    } else {
-                                        Text(mode.rawValue)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: scheme == .dark ? "moon.stars.fill" : "sun.max.fill")
-                                .foregroundStyle(AppTheme.accent)
-                        }
-
-                        Menu {
-                            ForEach(SongSortOrder.allCases) { order in
-                                Button {
-                                    player.setSortOrder(order)
-                                } label: {
-                                    if player.sortOrder == order {
-                                        Label(order.rawValue, systemImage: "checkmark")
-                                    } else {
-                                        Text(order.rawValue)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .foregroundStyle(AppTheme.accent)
-                        }
+            .navigationBarHidden(true)
+            .navigationDestination(isPresented: Binding(
+                get: { activeStudioModNote != nil },
+                set: { if !$0 { activeStudioModNote = nil } }
+            )) {
+                if let note = activeStudioModNote {
+                    StudioNoteEditorView(note: note)
+                }
+            }
+            .navigationDestination(isPresented: Binding(
+                get: { selectedPlaylist != nil },
+                set: { if !$0 { selectedPlaylist = nil } }
+            )) {
+                if let pl = selectedPlaylist {
+                    PlaylistDetailView(playlist: pl)
+                }
+            }
+        }
+        // Full Player (Swipe-down from "Şimdi Çalıyor" header)
+        .fullScreenCover(isPresented: $showNowPlaying) {
+            NowPlayingSheet(onOpenStudioMod: {
+                showNowPlaying = false
+                if let song = audioEngine.currentSong {
+                    let note = studioManager.findOrCreateNote(for: song)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        activeStudioModNote = note
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("Dosyalardan Seç", systemImage: "folder")
-                        }
-                        Button {
-                            showWifiSheet = true
-                        } label: {
-                            Label("PC'den Wi-Fi ile Gönder", systemImage: "wifi")
-                        }
+            }, onOpenQuickCapture: {
+                showNowPlaying = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    showQuickCapture = true
+                }
+            }, onOpenEQ: {
+                showNowPlaying = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    showSettingsSheet = true
+                }
+            })
+        }
+        // Quick Capture
+        .sheet(isPresented: $showQuickCapture) {
+            QuickCaptureSheet()
+        }
+        // EQ & Settings
+        .sheet(isPresented: $showSettingsSheet) {
+            EQAndSettingsSheet()
+        }
+        // Wi-Fi Transfer
+        .sheet(isPresented: $showWifiSheet) {
+            WifiTransferSheet(server: wifiServer)
+        }
+        // Sort Sheet (Outside-Tap Dismiss)
+        .sheet(isPresented: $showSortSheet) {
+            SortOptionsSheet()
+                .presentationDetents([.height(310)])
+                .presentationDragIndicator(.visible)
+        }
+        // Song (...) Mini Menu (Outside-Tap Dismiss)
+        .sheet(item: $menuSong) { song in
+            SongActionMiniSheet(
+                song: song,
+                onPlayNext: { audioEngine.playNext(song) },
+                onAddToPlaylist: { addToPlaylistSong = song },
+                onShare: { shareFileURL = song.fileURL },
+                onOpenStudioMod: {
+                    let note = studioManager.findOrCreateNote(for: song)
+                    activeStudioModNote = note
+                },
+                onShowInfo: { infoSong = song },
+                onRemove: { audioEngine.deleteSong(song) }
+            )
+            .presentationDetents([.height(415)])
+            .presentationDragIndicator(.visible)
+        }
+        // Song Info Mini Sheet
+        .sheet(item: $infoSong) { song in
+            SongInfoMiniSheet(song: song)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        // Add to Playlist
+        .sheet(item: $addToPlaylistSong) { song in
+            AddToPlaylistSheet(song: song)
+                .presentationDetents([.medium])
+        }
+        // Playlist (...) Mini Menu
+        .sheet(item: $menuPlaylist) { pl in
+            CollectionActionSheet(
+                title: "\(pl.icon) \(pl.name)",
+                subtitle: "\(pl.songFileNames.count) parça",
+                onShare: {
+                    if let url = audioEngine.exportPlaylistsBackupFile() { shareFileURL = url }
+                },
+                onEdit: { editingPlaylist = pl },
+                onDelete: { audioEngine.deletePlaylist(pl) }
+            )
+            .presentationDetents([.height(260)])
+            .presentationDragIndicator(.visible)
+        }
+        // Edit Playlist Icon/Color/Pattern
+        .sheet(item: $editingPlaylist) { pl in
+            AppearanceCustomizerSheet(
+                heading: "Liste Özelleştir",
+                titleText: pl.name,
+                selectedIcon: pl.icon,
+                selectedColorHex: pl.colorHex,
+                selectedPattern: CardPatternStyle(rawValue: pl.patternRaw) ?? .gradient
+            ) { name, icon, colorHex, patternRaw in
+                audioEngine.updatePlaylistAppearance(id: pl.id, name: name, icon: icon, colorHex: colorHex, patternRaw: patternRaw)
+            }
+        }
+        // Create New Playlist Customizer
+        .sheet(isPresented: $showNewPlaylistCustomizer) {
+            AppearanceCustomizerSheet(
+                heading: "Yeni Liste Oluştur",
+                titleText: "",
+                selectedIcon: "🎧",
+                selectedColorHex: "#F55C73",
+                selectedPattern: .gradient
+            ) { name, icon, colorHex, patternRaw in
+                audioEngine.createPlaylist(name: name.isEmpty ? "Yeni Liste" : name, icon: icon, colorHex: colorHex, patternRaw: patternRaw)
+            }
+        }
+        // Studio Note (...) Mini Menu
+        .sheet(item: $menuNote) { note in
+            CollectionActionSheet(
+                title: "\(note.icon) \(note.title)",
+                subtitle: "\(note.takes.count) ses · \(note.warnings.count) uyarı",
+                onShare: {
+                    if let url = studioManager.exportNoteAsTXTFile(note) { shareFileURL = url }
+                },
+                onEdit: { editingNoteAppearance = note },
+                onDelete: { studioManager.deleteNote(note) }
+            )
+            .presentationDetents([.height(260)])
+            .presentationDragIndicator(.visible)
+        }
+        // Edit Note Appearance
+        .sheet(item: $editingNoteAppearance) { note in
+            AppearanceCustomizerSheet(
+                heading: "Not Görünümü Özelleştir",
+                titleText: note.title,
+                selectedIcon: note.icon,
+                selectedColorHex: note.colorHex,
+                selectedPattern: CardPatternStyle(rawValue: note.patternRaw) ?? .gradient
+            ) { name, icon, colorHex, patternRaw in
+                studioManager.updateNoteAppearance(noteId: note.id, title: name, icon: icon, colorHex: colorHex, patternRaw: patternRaw)
+            }
+        }
+        // Studio Note Read-Only Preview -> Düzenle opens StüdyoMod
+        .sheet(item: $previewNote) { note in
+            StudioNotePreviewSheet(note: note) {
+                activeStudioModNote = note
+            }
+        }
+        // Share Sheet
+        .sheet(item: Binding(
+            get: { shareFileURL.map { ExportURLItem(url: $0) } },
+            set: { if $0 == nil { shareFileURL = nil } }
+        )) { item in
+            ShareSheet(items: [item.url])
+        }
+        // File Importer (Audio + Lyrics)
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.audio, .plainText, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                audioEngine.importFiles(urls: urls)
+            }
+        }
+    }
+
+    // MARK: - Top Bar
+    private var topIconBar: some View {
+        HStack(spacing: 8) {
+            // Mode Pill (Çalar | Stüdyo)
+            HStack(spacing: 3) {
+                Button {
+                    activeTab = .library
+                } label: {
+                    Image(systemName: "headphones")
+                        .font(.system(size: CGFloat(design.config.iconSize) * 0.78, weight: .bold))
+                        .foregroundColor(activeTab != .studioNotes ? .white : design.textSecondary)
+                        .frame(width: 32, height: 30)
+                        .liquidAqua(enabled: design.config.liquidAquaEnabled && activeTab != .studioNotes, tint: design.accent, baseSurface: .clear, radius: 10, isActive: activeTab != .studioNotes)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Button {
+                    activeTab = .studioNotes
+                } label: {
+                    Image(systemName: "mic")
+                        .font(.system(size: CGFloat(design.config.iconSize) * 0.78, weight: .bold))
+                        .foregroundColor(activeTab == .studioNotes ? .black : design.textSecondary)
+                        .frame(width: 32, height: 30)
+                        .liquidAqua(enabled: design.config.liquidAquaEnabled && activeTab == .studioNotes, tint: design.studio, baseSurface: .clear, radius: 10, isActive: activeTab == .studioNotes)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+            }
+            .padding(3)
+            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.surface, radius: 13)
+
+            Spacer(minLength: 4)
+
+            // Reorderable Utility Icons (Wi-Fi sits next to Settings by default)
+            HStack(spacing: 6) {
+                ForEach(design.config.topIconOrder) { key in
+                    Button {
+                        handleTopIconTap(key)
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.accent)
+                        let isFavActive = (key == .fav && favOnly)
+                        Image(systemName: key == .fav && favOnly ? "heart.fill" : key.sfSymbol)
+                            .font(.system(size: CGFloat(design.config.iconSize) * 0.80, weight: .semibold))
+                            .foregroundColor(
+                                isFavActive ? .white :
+                                key == .wifi ? design.cyan : design.textPrimary
+                            )
+                            .frame(width: 35, height: 35)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.accent, baseSurface: design.surface, radius: 12, isActive: isFavActive)
                     }
+                    .buttonStyle(TactilePlainButtonStyle())
                 }
-            }
-        }
-    }
-}
-
-struct SongRowView: View {
-    @ObservedObject var player: MusicPlayerManager
-    let song: SongItem
-    var playlistID: UUID? = nil
-    var contextSongs: [SongItem]? = nil
-    @Environment(\.colorScheme) private var scheme
-
-    @State private var showEditAlert = false
-    @State private var editTitle = ""
-    @State private var editArtist = ""
-
-    var isCurrent: Bool { player.currentSong?.id == song.id }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ArtworkThumb(song: song, size: 46, cornerRadius: 10, isActive: isCurrent)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(song.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isCurrent ? AppTheme.accent : AppTheme.textPrimary(scheme))
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(song.fileExtension)
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.accent.opacity(0.16))
-                        .foregroundStyle(AppTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                    Text(song.artist)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                        .lineLimit(1)
-                    Text("• \(formatTime(song.duration))")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                }
-            }
-
-            Spacer()
-
-            Button {
-                player.toggleFavorite(songID: song.id)
-            } label: {
-                Image(systemName: song.isFavorite ? "heart.fill" : "heart")
-                    .foregroundStyle(song.isFavorite ? AppTheme.accent : AppTheme.textSecondary(scheme))
-            }
-
-            Menu {
-                Button {
-                    player.playNextUp(song)
-                } label: {
-                    Label("Bundan Sonra Çal", systemImage: "text.insert")
-                }
-                Button {
-                    player.addToQueue(song)
-                } label: {
-                    Label("Sıraya Ekle", systemImage: "text.append")
-                }
-                Button {
-                    editTitle = song.title
-                    editArtist = song.artist
-                    showEditAlert = true
-                } label: {
-                    Label("Bilgileri Düzenle", systemImage: "pencil")
-                }
-                if !player.playlists.isEmpty {
-                    Menu("Listeye Ekle") {
-                        ForEach(player.playlists) { list in
-                            Button(list.name) {
-                                player.addSong(song.id, to: list.id)
-                            }
-                        }
-                    }
-                }
-                if let pID = playlistID {
-                    Button("Bu Listeden Çıkar", role: .destructive) {
-                        player.removeSong(song.id, from: pID)
-                    }
-                }
-                Button("Kütüphaneden Sil", role: .destructive) {
-                    player.deleteSong(songID: song.id)
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(AppTheme.textSecondary(scheme))
-                    .padding(6)
-            }
-        }
-        .padding(10)
-        .background(AppTheme.card(scheme))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            player.play(song: song, context: contextSongs)
-        }
-        .alert("Şarkı Bilgilerini Düzenle", isPresented: $showEditAlert) {
-            TextField("Şarkı adı", text: $editTitle)
-            TextField("Sanatçı", text: $editArtist)
-            Button("Kaydet") {
-                player.updateSongMetadata(songID: song.id, title: editTitle, artist: editArtist)
-            }
-            Button("İptal", role: .cancel) {}
-        }
-    }
-}
-
-struct MiniPlayerBar: View {
-    @ObservedObject var player: MusicPlayerManager
-    var onTap: () -> Void
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ArtworkThumb(song: player.currentSong, size: 40, cornerRadius: 8, isActive: true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(player.currentSong?.title ?? "")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                    .lineLimit(1)
-                Text(player.currentSong?.artist ?? "")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.textSecondary(scheme))
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            Button {
-                player.togglePlayPause()
-            } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title3)
-                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                    .padding(6)
-            }
-
-            Button {
-                player.playNext()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.body)
-                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                    .padding(6)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
-        .onTapGesture { onTap() }
+        .padding(.top, 8)
+        .padding(.bottom, 8)
     }
-}
 
-struct NowPlayingSheet: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-    @State private var showEQSheet = false
-    @State private var showQueueSheet = false
-    @State private var isDraggingSlider = false
-    @State private var dragTime: TimeInterval = 0
+    private func handleTopIconTap(_ key: TopUtilIconKey) {
+        switch key {
+        case .search:
+            withAnimation(.easeOut(duration: 0.16)) { showSearchDrawer.toggle() }
+        case .fav:
+            favOnly.toggle()
+        case .sort:
+            showSortSheet = true
+        case .add:
+            // Context-smart "+" button
+            if activeTab == .playlists {
+                showNewPlaylistCustomizer = true
+            } else if activeTab == .studioNotes {
+                let n = studioManager.createNote(title: "Yeni Stüdyo Notu", linkedSong: audioEngine.currentSong)
+                activeStudioModNote = n
+            } else {
+                showFileImporter = true
+            }
+        case .wifi:
+            showWifiSheet = true
+        case .settings:
+            showSettingsSheet = true
+        }
+    }
 
-    private let speedOptions: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-    private let crossfadeOptions: [Double] = [0, 2, 4, 6]
-
-    var body: some View {
-        ZStack {
-            AppTheme.background(scheme).ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.title3.bold())
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
-                    Spacer()
-                    Text("Şimdi Çalıyor")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                    Spacer()
-                    HStack(spacing: 14) {
-                        Menu {
-                            ForEach(crossfadeOptions, id: \.self) { sec in
-                                Button {
-                                    player.setCrossfade(sec)
-                                } label: {
-                                    let label = sec == 0 ? "Yumuşak Geçiş: Kapalı" : "Yumuşak Geçiş: \(Int(sec)) sn"
-                                    if player.crossfadeSeconds == sec {
-                                        Label(label, systemImage: "checkmark")
-                                    } else {
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "waveform.path")
-                                .font(.title3)
-                                .foregroundStyle(player.crossfadeSeconds > 0 ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                        }
-
-                        Menu {
-                            Button("15 Dakika") { player.setSleepTimer(minutes: 15) }
-                            Button("30 Dakika") { player.setSleepTimer(minutes: 30) }
-                            Button("45 Dakika") { player.setSleepTimer(minutes: 45) }
-                            Button("60 Dakika") { player.setSleepTimer(minutes: 60) }
-                            Button {
-                                player.stopAfterCurrentTrack.toggle()
-                            } label: {
-                                Label("Bu Şarkıdan Sonra Dur", systemImage: player.stopAfterCurrentTrack ? "checkmark" : "stop.circle")
-                            }
-                            if player.sleepRemainingSeconds != nil {
-                                Button("Zamanlayıcıyı Kapat", role: .destructive) {
-                                    player.setSleepTimer(minutes: nil)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: (player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? "moon.zzz.fill" : "moon.zzz")
-                                .font(.title3)
-                                .foregroundStyle((player.sleepRemainingSeconds != nil || player.stopAfterCurrentTrack) ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                        }
-                    }
+    // MARK: - 3-Tab Strip
+    private var tabStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(MainListTab.allCases) { tab in
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { activeTab = tab }
+                } label: {
+                    Text(tab.rawValue)
+                        .font(design.font(12.5, weight: .bold))
+                        .foregroundColor(activeTab == tab ? design.textPrimary : design.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(activeTab == tab ? design.elevated : Color.clear)
+                        )
                 }
-                .padding(.top, 8)
+                .buttonStyle(TactilePlainButtonStyle())
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(design.surface))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
 
-                if let sec = player.sleepRemainingSeconds {
-                    Text("Uyku sayacı: \(sec / 60):\(String(format: "%02d", sec % 60))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(AppTheme.accent)
-                } else if player.stopAfterCurrentTrack {
-                    Text("Bu şarkı bitince duracak")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.accent)
+    // MARK: - Library List (Right-swipe = Bundan Sonra Çal, Left-swipe = Listenin En Altına Gönder)
+    private var filteredSongs: [Song] {
+        var list = audioEngine.sortedSongs
+        if favOnly { list = list.filter { audioEngine.isFavorite($0) } }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            list = list.filter { $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q) }
+        }
+        return list
+    }
+
+    private var libraryListView: some View {
+        VStack(spacing: 6) {
+            // Folder Category Filter Pills (Tümü · Şarkılar · Beatler)
+            HStack(spacing: 6) {
+                ForEach(["Tümü", "Şarkılar", "Beatler"], id: \.self) { cat in
+                    Button {
+                        audioEngine.libraryFilter = cat
+                    } label: {
+                        Text(cat)
+                            .font(design.font(11, weight: .bold))
+                            .foregroundColor(audioEngine.libraryFilter == cat ? .white : design.textSecondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(audioEngine.libraryFilter == cat ? design.accent : design.surface))
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
                 }
-
                 Spacer()
+                Text("\(filteredSongs.count) parça")
+                    .font(design.font(11, weight: .semibold))
+                    .foregroundColor(design.textSecondary)
+            }
+            .padding(.horizontal, 14)
 
+            if filteredSongs.isEmpty {
+                Spacer()
+                VStack(spacing: 10) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 38))
+                        .foregroundColor(design.textSecondary)
+                    Text("Henüz parça yok")
+                        .font(design.font(15, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                    Text("Üstteki + tuşundan veya Wi-Fi'dan şarkı/beat ekleyebilirsin.")
+                        .font(design.font(12))
+                        .foregroundColor(design.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(32)
+                Spacer()
+            } else {
+                List {
+                    ForEach(filteredSongs) { song in
+                        songRowCard(song)
+                            .listRowInsets(EdgeInsets(top: CGFloat(design.config.rowSpacing) / 2, leading: 12, bottom: CGFloat(design.config.rowSpacing) / 2, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            // Right swipe -> Bundan Sonra Çal
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    audioEngine.playNext(song)
+                                } label: {
+                                    Label("Bundan Sonra", systemImage: "text.insert")
+                                }
+                                .tint(design.studio)
+                            }
+                            // Left swipe -> Silmesin, Listenin En Altına Gitsin!
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button {
+                                    audioEngine.moveSongToBottom(song)
+                                } label: {
+                                    Label("Sona Al", systemImage: "arrow.down.to.line")
+                                }
+                                .tint(.indigo)
+                            }
+                    }
+                    Color.clear.frame(height: 155)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    private func songRowCard(_ song: Song) -> some View {
+        let isCurrent = audioEngine.currentSong?.id == song.id
+        let radius = CGFloat(design.config.cardCornerRadius)
+        let pad = CGFloat(design.config.rowPadding)
+
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: radius * 0.56, style: .continuous)
+                    .fill(isCurrent ? design.accent.opacity(0.20) : design.elevated)
+                Image(systemName: isCurrent && audioEngine.isPlaying ? "waveform" : "music.note")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(isCurrent ? design.accent : design.textSecondary)
+            }
+            .frame(width: 38, height: 38)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(design.font(CGFloat(design.config.titleFontSize), weight: .bold))
+                    .foregroundColor(isCurrent ? design.accent : design.textPrimary)
+                    .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Text("\(song.artist) · (\(AudioEngine.formatTime(song.duration)))")
+                        .font(design.font(10.5))
+                        .foregroundColor(design.textSecondary)
+                        .lineLimit(1)
+                    let plays = audioEngine.playCount(for: song)
+                    if audioEngine.sortOption == .mostPlayed || plays > 0 {
+                        Text("\(plays)×")
+                            .font(design.font(9.5, weight: .bold))
+                            .foregroundColor(design.studio)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(design.studio.opacity(0.18)))
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                if design.config.showRowShare {
+                    Button { shareFileURL = song.fileURL } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(design.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.elevated, radius: 9)
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
+                }
+                if design.config.showRowHeart {
+                    let fav = audioEngine.isFavorite(song)
+                    Button { audioEngine.toggleFavorite(song) } label: {
+                        Image(systemName: fav ? "heart.fill" : "heart")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(fav ? design.accent : design.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.elevated, radius: 9)
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
+                }
+                if design.config.showRowMenu {
+                    Button { menuSong = song } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundColor(design.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.elevated, radius: 9)
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
+                }
+            }
+        }
+        .padding(.vertical, pad)
+        .padding(.horizontal, pad + 5)
+        .background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(design.surface)
+                .shadow(color: design.config.cardShadow ? Color.black.opacity(0.16) : .clear, radius: 6, y: 3)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .stroke(isCurrent ? design.accent : design.border, lineWidth: isCurrent ? 1.4 : 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            audioEngine.playSong(song)
+        }
+    }
+
+    // MARK: - Playlists Tab (with (...) Share / Delete / Edit Icon-Color-Pattern)
+    private var playlistsListView: some View {
+        ScrollView {
+            LazyVStack(spacing: CGFloat(design.config.rowSpacing)) {
+                ForEach(audioEngine.playlists) { pl in
+                    HStack(spacing: 10) {
+                        CustomBadgeArtView(
+                            emoji: pl.icon,
+                            colorHex: pl.colorHex,
+                            pattern: CardPatternStyle(rawValue: pl.patternRaw) ?? .gradient,
+                            size: 42,
+                            cornerRadius: CGFloat(design.config.cardCornerRadius) * 0.56
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pl.name)
+                                .font(design.font(CGFloat(design.config.titleFontSize) + 1, weight: .bold))
+                                .foregroundColor(design.textPrimary)
+                            Text("\(pl.songFileNames.count) parça")
+                                .font(design.font(11))
+                                .foregroundColor(design.textSecondary)
+                        }
+                        Spacer()
+                        Button { menuPlaylist = pl } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(design.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.elevated, radius: 10)
+                        }
+                        .buttonStyle(TactilePlainButtonStyle())
+                    }
+                    .padding(CGFloat(design.config.rowPadding) + 4)
+                    .background(RoundedRectangle(cornerRadius: CGFloat(design.config.cardCornerRadius), style: .continuous).fill(design.surface))
+                    .overlay(RoundedRectangle(cornerRadius: CGFloat(design.config.cardCornerRadius), style: .continuous).stroke(design.border, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectedPlaylist = pl }
+                }
+
+                Button { showNewPlaylistCustomizer = true } label: {
+                    Label("Yeni Liste Oluştur (İkon · Renk · Desen)", systemImage: "plus.circle.fill")
+                        .font(design.font(13, weight: .bold))
+                        .foregroundColor(design.studio)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(design.surface))
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 155)
+        }
+    }
+
+    // MARK: - Studio Notes Tab (Tap -> Read-Only Preview; (...) -> Share/Delete/Edit Icon-Color-Pattern)
+    private var studioNotesListView: some View {
+        ScrollView {
+            LazyVStack(spacing: CGFloat(design.config.rowSpacing)) {
+                ForEach(studioManager.notes) { note in
+                    HStack(spacing: 10) {
+                        CustomBadgeArtView(
+                            emoji: note.icon,
+                            colorHex: note.colorHex,
+                            pattern: CardPatternStyle(rawValue: note.patternRaw) ?? .gradient,
+                            size: 42,
+                            cornerRadius: CGFloat(design.config.cardCornerRadius) * 0.56
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(note.title)
+                                .font(design.font(CGFloat(design.config.titleFontSize) + 1, weight: .bold))
+                                .foregroundColor(design.textPrimary)
+                                .lineLimit(1)
+                            Text("\(note.bpm.map { "\($0) BPM · " } ?? "")\(note.takes.count) ses · \(note.warnings.count) uyarı")
+                                .font(design.font(11))
+                                .foregroundColor(design.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button { menuNote = note } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(design.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.elevated, radius: 10)
+                        }
+                        .buttonStyle(TactilePlainButtonStyle())
+                    }
+                    .padding(CGFloat(design.config.rowPadding) + 4)
+                    .background(RoundedRectangle(cornerRadius: CGFloat(design.config.cardCornerRadius), style: .continuous).fill(design.surface))
+                    .overlay(RoundedRectangle(cornerRadius: CGFloat(design.config.cardCornerRadius), style: .continuous).stroke(design.border, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        // Opens Read-Only Preview; user taps "Düzenle" inside to enter StüdyoMod
+                        previewNote = note
+                    }
+                }
+
+                Button {
+                    let n = studioManager.createNote(title: "Yeni Stüdyo Notu", linkedSong: audioEngine.currentSong)
+                    activeStudioModNote = n
+                } label: {
+                    Label("Yeni StüdyoMod Projesi Başlat", systemImage: "plus.circle.fill")
+                        .font(design.font(13, weight: .bold))
+                        .foregroundColor(design.studio)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(design.surface))
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 155)
+        }
+    }
+
+    // MARK: - Bottom Mini Player WITH Live Listening Progress Bar
+    private var miniPlayerBar: some View {
+        let progress = audioEngine.duration > 0 ? min(1.0, audioEngine.currentTime / audioEngine.duration) : 0
+        let pct = Int(round(progress * 100))
+
+        return VStack(spacing: 0) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.10))
+                    Rectangle()
+                        .fill(LinearGradient(colors: [design.accent, design.studio], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: geo.size.width * progress)
+                }
+            }
+            .frame(height: 3.5)
+
+            HStack(spacing: 10) {
                 Group {
-                    if let img = player.currentSong?.artworkImage {
-                        Image(uiImage: img)
+                    if let art = audioEngine.currentArtwork ?? AppIconArtworkLoader.appIconImage {
+                        Image(uiImage: art)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 225, height: 225)
-                            .clipShape(RoundedRectangle(cornerRadius: 28))
                     } else {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 28)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [AppTheme.accent, Color.purple.opacity(0.85)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 225, height: 225)
-                            Image(systemName: "music.quarternote.3")
-                                .font(.system(size: 72))
-                                .foregroundStyle(.white.opacity(0.92))
+                            design.elevated
+                            Image(systemName: "headphones").foregroundColor(design.accent)
                         }
                     }
                 }
-                .shadow(color: AppTheme.accent.opacity(0.32), radius: 22, y: 10)
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                Spacer()
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(player.currentSong?.title ?? "Parça Seçilmedi")
-                            .font(.title2.bold())
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                            .lineLimit(1)
-                        Text("\(player.currentSong?.artist ?? "") • \(player.currentSong?.fileExtension ?? "")")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.accent)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if let song = player.currentSong {
-                        Button {
-                            player.toggleFavorite(songID: song.id)
-                        } label: {
-                            Image(systemName: song.isFavorite ? "heart.fill" : "heart")
-                                .font(.title2)
-                                .foregroundStyle(song.isFavorite ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(audioEngine.currentSong?.title ?? "Şarkı Seçilmedi")
+                        .font(design.font(13, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                        .lineLimit(1)
+                    Text("\(audioEngine.currentSong?.artist ?? "Pro Stüdyo") · \(AudioEngine.formatTime(audioEngine.currentTime)) / \(AudioEngine.formatTime(audioEngine.duration)) (%\(pct))")
+                        .font(design.font(10.5))
+                        .foregroundColor(design.textSecondary)
+                        .lineLimit(1)
                 }
 
-                VStack(spacing: 6) {
-                    Slider(
-                        value: Binding(
-                            get: { isDraggingSlider ? dragTime : player.currentTime },
-                            set: { dragTime = $0 }
-                        ),
-                        in: 0...max(player.duration, 1),
-                        onEditingChanged: { editing in
-                            isDraggingSlider = editing
-                            if !editing {
-                                player.seek(to: dragTime)
-                            }
-                        }
-                    )
-                    .tint(AppTheme.accent)
+                Spacer(minLength: 4)
 
-                    HStack {
-                        Text(formatTime(isDraggingSlider ? dragTime : player.currentTime))
-                        Spacer()
-                        Text(formatTime(player.duration))
+                HStack(spacing: 6) {
+                    Button { audioEngine.previousTrack() } label: {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(design.textPrimary)
+                            .frame(width: 28, height: 28)
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(AppTheme.textSecondary(scheme))
+                    .buttonStyle(TactilePlainButtonStyle())
+
+                    Button { audioEngine.togglePlayPause() } label: {
+                        Image(systemName: audioEngine.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.accent, baseSurface: design.accent, radius: 17, isActive: true)
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
+
+                    Button { audioEngine.nextTrack() } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(design.textPrimary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(TactilePlainButtonStyle())
                 }
-
-                HStack(spacing: 24) {
-                    Button { player.isShuffle.toggle() } label: {
-                        Image(systemName: "shuffle")
-                            .font(.title3)
-                            .foregroundStyle(player.isShuffle ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                    }
-                    Button { player.playPrevious() } label: {
-                        Image(systemName: "backward.end.fill")
-                            .font(.title)
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                    }
-                    Button { player.togglePlayPause() } label: {
-                        ZStack {
-                            Circle()
-                                .fill(AppTheme.accent)
-                                .frame(width: 66, height: 66)
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title)
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    Button { player.playNext() } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.title)
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                    }
-                    Button { player.isRepeat.toggle() } label: {
-                        Image(systemName: "repeat")
-                            .font(.title3)
-                            .foregroundStyle(player.isRepeat ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                    }
-                }
-
-                HStack(spacing: 22) {
-                    Button { player.skip(by: -15) } label: {
-                        Image(systemName: "gobackward.15")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
-
-                    Menu {
-                        ForEach(speedOptions, id: \.self) { rate in
-                            Button {
-                                player.setPlaybackRate(rate)
-                            } label: {
-                                let label = String(format: "%.2gx", rate)
-                                if player.playbackRate == rate {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(String(format: "%.2gx", player.playbackRate))
-                            .font(.caption.monospacedDigit().bold())
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(AppTheme.card(scheme))
-                            .foregroundStyle(player.playbackRate == 1.0 ? AppTheme.textPrimary(scheme) : AppTheme.accent)
-                            .clipShape(Capsule())
-                    }
-
-                    Button { player.skip(by: 15) } label: {
-                        Image(systemName: "goforward.15")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        showEQSheet = true
-                    } label: {
-                        Label("EQ & Sözler", systemImage: "slider.vertical.3")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.card(scheme))
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                            .clipShape(Capsule())
-                    }
-
-                    Button {
-                        showQueueSheet = true
-                    } label: {
-                        Label("Sıradaki (\(player.upNextQueue.count))", systemImage: "list.bullet")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.card(scheme))
-                            .foregroundStyle(AppTheme.textPrimary(scheme))
-                            .clipShape(Capsule())
-                    }
-                }
-                .padding(.bottom, 10)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
         }
-        .sheet(isPresented: $showEQSheet) {
-            EqualizerAndLyricsSheet(player: player)
-        }
-        .sheet(isPresented: $showQueueSheet) {
-            QueueSheet(player: player)
+        .background(design.surface.opacity(0.95))
+        .clipShape(RoundedRectangle(cornerRadius: design.config.dockedMiniPlayer ? 0 : 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: design.config.dockedMiniPlayer ? 0 : 20, style: .continuous)
+                .stroke(design.border, lineWidth: design.config.dockedMiniPlayer ? 0 : 1)
+        )
+        .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
+        .padding(.horizontal, design.config.dockedMiniPlayer ? 0 : 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if audioEngine.currentSong != nil { showNowPlaying = true }
         }
     }
 }
 
-struct QueueSheet: View {
-    @ObservedObject var player: MusicPlayerManager
+// MARK: - 2. OYNATICI (Swipe-Down from "Şimdi Çalıyor" + Artistic AppIcon + Liquid Aqua Transport Deck)
+
+struct NowPlayingSheet: View {
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
     @Environment(\.dismiss) private var dismiss
+
+    let onOpenStudioMod: () -> Void
+    let onOpenQuickCapture: () -> Void
+    let onOpenEQ: () -> Void
+
+    @State private var headerDragOffset: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 14) {
+            // Swipe-Down Dismiss Header (Locked ONLY to header so seek slider never conflicts!)
+            VStack(spacing: 8) {
+                Capsule()
+                    .fill(design.textSecondary.opacity(0.45))
+                    .frame(width: 42, height: 4.5)
+                    .padding(.top, 8)
+
+                HStack {
+                    Button("‹ Kapat") { dismiss() }
+                        .font(design.font(14, weight: .bold))
+                        .foregroundColor(design.accent)
+                        .buttonStyle(TactilePlainButtonStyle())
+                    Spacer()
+                    Text("Şimdi Çalıyor ↓")
+                        .font(design.font(13.5, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                    Spacer()
+                    Button("🎙️ StüdyoMod") { onOpenStudioMod() }
+                        .font(design.font(13, weight: .bold))
+                        .foregroundColor(design.studio)
+                        .buttonStyle(TactilePlainButtonStyle())
+                }
+                .padding(.horizontal, 18)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { val in
+                        if val.translation.height > 0 {
+                            headerDragOffset = min(220, val.translation.height)
+                        }
+                    }
+                    .onEnded { val in
+                        if val.translation.height > 75 {
+                            dismiss()
+                        } else {
+                            withAnimation(.spring()) { headerDragOffset = 0 }
+                        }
+                    }
+            )
+
+            Spacer(minLength: 4)
+
+            // Artistic Expanded AppIcon Cover (when song has no artwork)
+            ZStack(alignment: .bottomTrailing) {
+                if let art = audioEngine.currentArtwork {
+                    Image(uiImage: art)
+                        .resizable()
+                        .scaledToFill()
+                } else if let iconImg = AppIconArtworkLoader.appIconImage {
+                    Image(uiImage: iconImg)
+                        .resizable()
+                        .scaledToFill()
+                        .scaleEffect(1.06)
+                } else {
+                    LinearGradient(colors: [design.accent.opacity(0.6), design.studio.opacity(0.5)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "headphones")
+                        .font(.system(size: 74, weight: .bold))
+                        .foregroundColor(.white)
+                }
+
+                // Glass Specular Sheen
+                LinearGradient(
+                    colors: [Color.white.opacity(0.24), Color.clear, Color.black.opacity(0.28)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .allowsHitTesting(false)
+
+                if audioEngine.currentArtwork == nil {
+                    Text("PRO STÜDYO")
+                        .font(design.font(9.5, weight: .bold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.black.opacity(0.45)))
+                        .padding(12)
+                }
+            }
+            .frame(width: 268, height: 268)
+            .clipShape(RoundedRectangle(cornerRadius: CGFloat(design.config.playerArtRadius), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CGFloat(design.config.playerArtRadius), style: .continuous)
+                    .stroke(Color.white.opacity(0.20), lineWidth: 1)
+            )
+            .shadow(
+                color: design.config.playerAmbientGlow ? design.accent.opacity(0.32) : Color.black.opacity(0.26),
+                radius: design.config.playerAmbientGlow ? 28 : 14,
+                y: 12
+            )
+
+            // Title + Artist + Format / Karaoke Badges
+            VStack(spacing: 4) {
+                Text(audioEngine.currentSong?.title ?? "—")
+                    .font(design.font(20, weight: .bold))
+                    .foregroundColor(design.textPrimary)
+                    .lineLimit(1)
+                Text(audioEngine.currentSong?.artist ?? "Bilinmeyen Sanatçı")
+                    .font(design.font(13.5))
+                    .foregroundColor(design.textSecondary)
+                HStack(spacing: 6) {
+                    if !audioEngine.formatBadge.isEmpty {
+                        Text(audioEngine.formatBadge)
+                            .font(design.font(10.5, weight: .bold))
+                            .foregroundColor(design.cyan)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(design.elevated))
+                    }
+                    if audioEngine.vocalReductionAmount > 0.01 {
+                        Text("🎤 Vokal -%\(Int(round(audioEngine.vocalReductionAmount * 100)))")
+                            .font(design.font(10.5, weight: .bold))
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.green.opacity(0.16)))
+                    }
+                }
+                .padding(.top, 3)
+            }
+            .padding(.horizontal, 20)
+
+            // Seek Slider
+            VStack(spacing: 4) {
+                Slider(
+                    value: Binding(
+                        get: { audioEngine.currentTime },
+                        set: { audioEngine.seek(to: $0) }
+                    ),
+                    in: 0...max(1, audioEngine.duration)
+                )
+                .tint(design.accent)
+
+                HStack {
+                    Text(AudioEngine.formatTime(audioEngine.currentTime))
+                    Spacer()
+                    if audioEngine.isABLoopEnabled, let s = audioEngine.abLoopStart, let e = audioEngine.abLoopEnd {
+                        Text("A–B: \(AudioEngine.formatTime(s))–\(AudioEngine.formatTime(e))")
+                            .foregroundColor(design.cyan)
+                            .fontWeight(.bold)
+                        Spacer()
+                    }
+                    Text(AudioEngine.formatTime(audioEngine.duration))
+                }
+                .font(design.font(11.5))
+                .foregroundColor(design.textSecondary)
+            }
+            .padding(.horizontal, 22)
+
+            // Unified Professional Liquid Aqua Transport Deck
+            HStack {
+                Button { audioEngine.isShuffle.toggle() } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(audioEngine.isShuffle ? design.accent : design.textSecondary)
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Spacer()
+
+                Button { audioEngine.previousTrack() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(design.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Spacer()
+
+                Button { audioEngine.togglePlayPause() } label: {
+                    Image(systemName: audioEngine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 62, height: 62)
+                        .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.accent, baseSurface: design.accent, radius: 31, isActive: true)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Spacer()
+
+                Button { audioEngine.nextTrack() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(design.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Spacer()
+
+                Button {
+                    let all = RepeatMode.allCases
+                    if let idx = all.firstIndex(of: audioEngine.repeatMode) {
+                        audioEngine.repeatMode = all[(idx + 1) % all.count]
+                    }
+                } label: {
+                    Image(systemName: audioEngine.repeatMode.icon)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(audioEngine.repeatMode == .off ? design.textSecondary : design.accent)
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.surface, radius: 42)
+            .padding(.horizontal, 20)
+
+            // Quick Capture CTA
+            Button { onOpenQuickCapture() } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("＋ Bu Ana Not / Ses Ekle")
+                            .font(design.font(13, weight: .bold))
+                        Text("Kilitli süre: \(AudioEngine.formatTime(audioEngine.currentTime)) · Şarkı durmadan kaydet")
+                            .font(design.font(10.5))
+                            .opacity(0.9)
+                    }
+                    Spacer()
+                    Image(systemName: "mic.badge.plus").font(.system(size: 20, weight: .bold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(LinearGradient(colors: [design.studio, design.accent], startPoint: .leading, endPoint: .trailing))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(TactilePlainButtonStyle())
+            .padding(.horizontal, 20)
+
+            // Bottom Action Bar (AirPlay Route Picker · A-B · EQ)
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    AudioRoutePickerButton()
+                        .frame(width: 24, height: 24)
+                    Text(audioEngine.currentOutputName)
+                        .font(design.font(12, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.surface, radius: 13)
+
+                Spacer()
+
+                Button { audioEngine.setABLoopPoint() } label: {
+                    Text(audioEngine.isABLoopEnabled ? "A–B ✓" : "A–B")
+                        .font(design.font(12, weight: .bold))
+                        .foregroundColor(audioEngine.isABLoopEnabled ? .white : design.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.cyan, baseSurface: design.surface, radius: 12, isActive: audioEngine.isABLoopEnabled)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+
+                Button { onOpenEQ() } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                        .frame(width: 38, height: 36)
+                        .liquidAqua(enabled: design.config.liquidAquaEnabled, tint: design.surface, baseSurface: design.surface, radius: 12)
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .background(design.bg.ignoresSafeArea())
+        .offset(y: headerDragOffset)
+    }
+}
+
+// MARK: - Supporting Sheets (Sort, Song Mini Menu, Song Info, Collection Menu, Add to Playlist, Playlist Detail)
+
+struct SortOptionsSheet: View {
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Sıralama Ölçütü")
+                .font(design.font(15, weight: .bold))
+                .foregroundColor(design.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            ForEach(LibrarySortOption.allCases) { opt in
+                Button {
+                    audioEngine.sortOption = opt
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(opt.rawValue)
+                            .font(design.font(14, weight: .semibold))
+                            .foregroundColor(audioEngine.sortOption == opt ? design.accent : design.textPrimary)
+                        Spacer()
+                        if audioEngine.sortOption == opt {
+                            Image(systemName: "checkmark.circle.fill").foregroundColor(design.accent)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(audioEngine.sortOption == opt ? design.accent.opacity(0.14) : Color.clear))
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+                .padding(.horizontal, 10)
+            }
+
+            Text("Uygulama içi sayaç: Bir şarkının en az %85'i dinlendiğinde dinleme sayısına otomatik +1 eklenir.")
+                .font(design.font(11))
+                .foregroundColor(design.textSecondary)
+                .padding(.horizontal, 18)
+                .padding(.top, 4)
+
+            Spacer()
+        }
+        .background(design.surface.ignoresSafeArea())
+    }
+}
+
+struct SongActionMiniSheet: View {
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
+    @Environment(\.dismiss) private var dismiss
+
+    let song: Song
+    let onPlayNext: () -> Void
+    let onAddToPlaylist: () -> Void
+    let onShare: () -> Void
+    let onOpenStudioMod: () -> Void
+    let onShowInfo: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title)
+                        .font(design.font(15, weight: .bold))
+                        .foregroundColor(design.textPrimary)
+                        .lineLimit(1)
+                    Text("\(song.artist) · 🔥 \(audioEngine.playCount(for: song)) dinlenme (%85+)")
+                        .font(design.font(11.5, weight: .semibold))
+                        .foregroundColor(design.studio)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+
+            Divider().background(design.border)
+
+            sheetRow("⏭️ Bundan Sonra Çal", tint: design.textPrimary) { dismiss(); onPlayNext() }
+            sheetRow("➕ Listeye Ekle", tint: design.textPrimary) { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onAddToPlaylist() } }
+            sheetRow("📤 Paylaş", tint: design.textPrimary) { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onShare() } }
+            sheetRow("🎙️ Stüdyo Mod (Tüm Kayıt & AI)", tint: design.studio, highlight: true) { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onOpenStudioMod() } }
+            sheetRow("ℹ️ Şarkı Bilgi (Tüm Özellikler)", tint: design.textPrimary) { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onShowInfo() } }
+            sheetRow("🗑️ Kaldır", tint: .red) { dismiss(); onRemove() }
+
+            Spacer()
+        }
+        .background(design.surface.ignoresSafeArea())
+    }
+
+    private func sheetRow(_ title: String, tint: Color, highlight: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(design.font(13.5, weight: highlight ? .bold : .semibold))
+                    .foregroundColor(tint)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(highlight ? design.studio.opacity(0.14) : Color.clear))
+        }
+        .buttonStyle(TactilePlainButtonStyle())
+        .padding(.horizontal, 10)
+    }
+}
+
+struct SongInfoMiniSheet: View {
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
+    let song: Song
+
+    private var fileSizeText: String {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: song.fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("ℹ️ \(song.title)")
+                    .font(design.font(16, weight: .bold))
+                    .foregroundColor(design.textPrimary)
+                Text(song.artist)
+                    .font(design.font(12.5))
+                    .foregroundColor(design.textSecondary)
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    infoTile("Dinlenme (%85+)", "🔥 \(audioEngine.playCount(for: song)) kez")
+                    infoTile("Süre", AudioEngine.formatTime(song.duration))
+                    infoTile("Format", song.fileURL.pathExtension.uppercased())
+                    infoTile("Dosya Boyutu", fileSizeText)
+                    infoTile("Klasör", "ProStudyoMod/\(song.folderCategory)")
+                    infoTile("Eklenme Tarihi", song.dateAdded.formatted(date: .abbreviated, time: .omitted))
+                }
+
+                infoTile("Dosya Adı", song.fileName)
+            }
+            .padding(18)
+        }
+        .background(design.surface.ignoresSafeArea())
+    }
+
+    private func infoTile(_ k: String, _ v: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(k.uppercased())
+                .font(design.font(9.5, weight: .bold))
+                .foregroundColor(design.textSecondary)
+            Text(v)
+                .font(design.font(12.5, weight: .bold))
+                .foregroundColor(design.textPrimary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(design.elevated))
+    }
+}
+
+struct CollectionActionSheet: View {
+    @EnvironmentObject var design: DesignStore
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let subtitle: String
+    let onShare: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(design.font(15, weight: .bold)).foregroundColor(design.textPrimary)
+                Text(subtitle).font(design.font(11.5)).foregroundColor(design.studio)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            Divider().background(design.border)
+
+            Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onShare() } } label: {
+                Text("📤 Paylaş").font(design.font(14, weight: .semibold)).foregroundColor(design.textPrimary).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }.buttonStyle(TactilePlainButtonStyle()).padding(.horizontal, 10)
+
+            Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onEdit() } } label: {
+                Text("🎨 Düzenle (İkon · Renk · Desen)").font(design.font(14, weight: .bold)).foregroundColor(design.studio).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(design.studio.opacity(0.14)))
+            }.buttonStyle(TactilePlainButtonStyle()).padding(.horizontal, 10)
+
+            Button { dismiss(); onDelete() } label: {
+                Text("🗑️ Sil").font(design.font(14, weight: .semibold)).foregroundColor(.red).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }.buttonStyle(TactilePlainButtonStyle()).padding(.horizontal, 10)
+
+            Spacer()
+        }
+        .background(design.surface.ignoresSafeArea())
+    }
+}
+
+struct AddToPlaylistSheet: View {
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
+    @Environment(\.dismiss) private var dismiss
+    let song: Song
 
     var body: some View {
         NavigationStack {
             List {
-                if player.upNextQueue.isEmpty {
-                    Text("Sırada bekleyen şarkı yok. Kütüphaneden üç noktaya basıp 'Bundan Sonra Çal' diyebilirsin.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(player.upNextQueue) { song in
-                        HStack {
-                            ArtworkThumb(song: song, size: 38, cornerRadius: 8)
-                            VStack(alignment: .leading) {
-                                Text(song.title).font(.subheadline.bold())
-                                Text(song.artist).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .onMove(perform: player.moveQueue)
-                    .onDelete(perform: player.removeFromQueue)
-                }
-            }
-            .navigationTitle("Sıradaki Şarkılar")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
-                ToolbarItem(placement: .topBarTrailing) { Button("Bitti") { dismiss() } }
-            }
-        }
-    }
-}
-
-struct WifiTransferSheet: View {
-    @ObservedObject var player: MusicPlayerManager
-    @StateObject private var server = WifiTransferServer()
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppTheme.background(scheme).ignoresSafeArea()
-                VStack(spacing: 20) {
-                    Image(systemName: "wifi")
-                        .font(.system(size: 56))
-                        .foregroundStyle(AppTheme.accent)
-                    Text("PC'den Kablosuz Müzik Aktar")
-                        .font(.title3.bold())
-                        .foregroundStyle(AppTheme.textPrimary(scheme))
-                    Text("iPhone ve bilgisayarın aynı Wi-Fi ağındayken aşağıdaki adresi bilgisayar tarayıcına yaz:")
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                        .padding(.horizontal)
-
-                    if server.isRunning {
-                        Text(server.serverURL)
-                            .font(.title3.monospaced().bold())
-                            .padding()
-                            .background(AppTheme.card(scheme))
-                            .foregroundStyle(AppTheme.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .textSelection(.enabled)
-                    } else {
-                        ProgressView("Sunucu başlatılıyor...")
-                    }
-
-                    if !server.lastReceivedFile.isEmpty {
-                        Label("Son alınan: \(server.lastReceivedFile)", systemImage: "checkmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.green)
-                    }
-
-                    Text("Aktarım bitene kadar bu ekranı açık tut.")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary(scheme))
-                }
-                .padding()
-            }
-            .navigationTitle("Wi-Fi Aktarım")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Kapat") { dismiss() }
-                        .foregroundStyle(AppTheme.accent)
-                }
-            }
-            .onAppear {
-                server.onFileReceived = { url in
-                    player.registerLocalFile(at: url)
-                }
-                server.start()
-            }
-            .onDisappear {
-                server.stop()
-            }
-        }
-    }
-}
-
-struct EqualizerAndLyricsSheet: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
-    @State private var mode = 0
-    @State private var showLyricsImporter = false
-
-    private var activeLyricID: UUID? {
-        player.parsedLyrics.last { $0.time <= player.currentTime }?.id
-    }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppTheme.background(scheme).ignoresSafeArea()
-
-                VStack(spacing: 16) {
-                    Picker("Mod", selection: $mode) {
-                        Text("Ekolayzır (EQ)").tag(0)
-                        Text("Şarkı Sözü").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-
-                    if mode == 0 {
-                        ScrollView {
-                            VStack(spacing: 18) {
-                                HStack(alignment: .bottom, spacing: 18) {
-                                    ForEach(0..<5, id: \.self) { i in
-                                        VStack(spacing: 6) {
-                                            ZStack(alignment: .bottom) {
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .fill(AppTheme.cardElevated(scheme))
-                                                    .frame(width: 14, height: 100)
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .fill(AppTheme.accent)
-                                                    .frame(width: 14, height: max(8, CGFloat((player.eqGains[i] + 12) / 24) * 100))
-                                            }
-                                            Text(EQPreset.bandLabels[i])
-                                                .font(.caption2)
-                                                .foregroundStyle(AppTheme.textSecondary(scheme))
-                                        }
-                                    }
-                                }
-                                .padding()
-                                .frame(maxWidth: .infinity)
-                                .background(AppTheme.card(scheme))
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                .padding(.horizontal)
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        ForEach(EQPreset.allPresets) { preset in
-                                            Button {
-                                                player.applyPreset(preset)
-                                            } label: {
-                                                Text(preset.name)
-                                                    .font(.subheadline.weight(.medium))
-                                                    .padding(.horizontal, 14)
-                                                    .padding(.vertical, 8)
-                                                    .background(player.selectedPresetID == preset.id ? AppTheme.accent : AppTheme.card(scheme))
-                                                    .foregroundStyle(player.selectedPresetID == preset.id ? .white : AppTheme.textPrimary(scheme))
-                                                    .clipShape(Capsule())
-                                            }
-                                        }
-                                    }
-                                    .padding(.horizontal)
-                                }
-
-                                VStack(spacing: 12) {
-                                    ForEach(0..<5, id: \.self) { i in
-                                        HStack {
-                                            Text(EQPreset.bandLabels[i])
-                                                .font(.caption.monospacedDigit())
-                                                .frame(width: 48, alignment: .leading)
-                                                .foregroundStyle(AppTheme.textSecondary(scheme))
-                                            Slider(
-                                                value: Binding(
-                                                    get: { Double(player.eqGains[i]) },
-                                                    set: { player.updateBand(index: i, gain: Float($0)) }
-                                                ),
-                                                in: -12...12,
-                                                step: 0.5
-                                            )
-                                            .tint(AppTheme.accent)
-                                            Text(String(format: "%+.0f dB", player.eqGains[i]))
-                                                .font(.caption.monospacedDigit())
-                                                .frame(width: 48, alignment: .trailing)
-                                                .foregroundStyle(AppTheme.textPrimary(scheme))
-                                        }
-                                    }
-                                }
-                                .padding()
-                                .background(AppTheme.card(scheme))
-                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                .padding(.horizontal)
-                            }
-                            .padding(.bottom, 24)
-                        }
-                    } else {
-                        VStack(spacing: 14) {
-                            if player.parsedLyrics.isEmpty {
-                                Spacer()
-                                Image(systemName: "text.quote")
-                                    .font(.system(size: 46))
-                                    .foregroundStyle(AppTheme.accent)
-                                Text("Bu şarkı için söz eklenmemiş")
-                                    .font(.headline)
-                                    .foregroundStyle(AppTheme.textPrimary(scheme))
-                                Button {
-                                    showLyricsImporter = true
-                                } label: {
-                                    Label(".lrc Dosyası Seç", systemImage: "doc.text")
-                                        .padding(.horizontal, 18)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.accent)
-                                        .foregroundStyle(.white)
-                                        .clipShape(Capsule())
-                                }
-                                Spacer()
-                            } else {
-                                ScrollViewReader { proxy in
-                                    ScrollView {
-                                        LazyVStack(alignment: .leading, spacing: 14) {
-                                            ForEach(player.parsedLyrics) { line in
-                                                let isActive = activeLyricID == line.id
-                                                Text(line.text)
-                                                    .font(isActive ? .title3.bold() : .body)
-                                                    .foregroundStyle(isActive ? AppTheme.accent : AppTheme.textSecondary(scheme))
-                                                    .id(line.id)
-                                                    .onTapGesture {
-                                                        player.seek(to: line.time)
-                                                    }
-                                            }
-                                        }
-                                        .padding()
-                                    }
-                                    .onChange(of: activeLyricID) { newID in
-                                        if let id = newID {
-                                            withAnimation(.easeInOut(duration: 0.3)) {
-                                                proxy.scrollTo(id, anchor: .center)
-                                            }
-                                        }
-                                    }
-                                }
-                                Button("Başka .lrc Dosyası Yükle") {
-                                    showLyricsImporter = true
-                                }
-                                .font(.footnote)
-                                .foregroundStyle(AppTheme.accent)
-                                .padding(.bottom, 12)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Ekolayzır & Sözler")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Bitti") { dismiss() }
-                        .foregroundStyle(AppTheme.accent)
-                }
-            }
-            .fileImporter(
-                isPresented: $showLyricsImporter,
-                allowedContentTypes: [UTType(filenameExtension: "lrc") ?? .plainText, .plainText],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first, let songID = player.currentSong?.id {
-                    let accessing = url.startAccessingSecurityScopedResource()
-                    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                    if let content = try? String(contentsOf: url, encoding: .utf8) {
-                        player.attachLyrics(to: songID, lrcContent: content)
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct PlaylistsView: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Environment(\.colorScheme) private var scheme
-    @State private var showNewAlert = false
-    @State private var newName = ""
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppTheme.background(scheme).ignoresSafeArea()
-
-                if player.playlists.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: 48))
-                            .foregroundStyle(AppTheme.accent)
-                        Text("Henüz çalma listesi yok")
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
-                } else {
-                    List {
-                        ForEach(player.playlists) { playlist in
-                            NavigationLink(playlist.name) {
-                                PlaylistDetailView(player: player, playlistID: playlist.id)
-                            }
-                        }
-                        .onDelete(perform: player.deletePlaylists)
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .navigationTitle("Listeler")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ForEach(audioEngine.playlists) { pl in
                     Button {
-                        newName = ""
-                        showNewAlert = true
+                        audioEngine.addSong(song, to: pl.id)
+                        dismiss()
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.accent)
+                        HStack {
+                            Text("\(pl.icon) \(pl.name)")
+                                .font(design.font(14, weight: .bold))
+                                .foregroundColor(design.textPrimary)
+                            Spacer()
+                            Text("\(pl.songFileNames.count) parça")
+                                .font(design.font(11.5))
+                                .foregroundColor(design.textSecondary)
+                        }
                     }
+                    .buttonStyle(TactilePlainButtonStyle())
                 }
             }
-            .alert("Yeni Çalma Listesi", isPresented: $showNewAlert) {
-                TextField("Liste adı", text: $newName)
-                Button("Oluştur") { player.createPlaylist(name: newName) }
-                Button("İptal", role: .cancel) {}
-            }
+            .navigationTitle("Listeye Ekle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Kapat") { dismiss() } } }
         }
     }
 }
 
 struct PlaylistDetailView: View {
-    @ObservedObject var player: MusicPlayerManager
-    let playlistID: UUID
-    @Environment(\.colorScheme) private var scheme
-
-    var playlist: PlaylistItem? {
-        player.playlists.first { $0.id == playlistID }
-    }
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var design: DesignStore
+    let playlist: Playlist
 
     var body: some View {
-        ZStack {
-            AppTheme.background(scheme).ignoresSafeArea()
-            if let playlist = playlist {
-                let listSongs = player.songs.filter { playlist.songIDs.contains($0.id) }
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(listSongs) { song in
-                            SongRowView(player: player, song: song, playlistID: playlist.id, contextSongs: listSongs)
-                        }
+        let items = audioEngine.songsInPlaylist(playlist)
+        List {
+            ForEach(items) { song in
+                Button { audioEngine.playSong(song) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title).font(design.font(14, weight: .bold)).foregroundColor(design.textPrimary)
+                        Text(song.artist).font(design.font(11.5)).foregroundColor(design.textSecondary)
                     }
-                    .padding()
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        audioEngine.removeSong(song.fileName, from: playlist.id)
+                    } label: {
+                        Label("Listeden Çıkar", systemImage: "minus.circle")
+                    }
                 }
             }
         }
-        .navigationTitle(playlist?.name ?? "Liste")
+        .navigationTitle("\(playlist.icon) \(playlist.name)")
     }
 }
 
-struct FavoritesView: View {
-    @ObservedObject var player: MusicPlayerManager
-    @Environment(\.colorScheme) private var scheme
+// MARK: - 5. EQ & AYARLAR (Device-Safe Standards, 10 SIL OFL Fonts, Visual Details, ProStudyoMod Folder & EQ)
+
+struct EQAndSettingsSheet: View {
+    @EnvironmentObject var design: DesignStore
+    @EnvironmentObject var audioEngine: AudioEngine
+    @Environment(\.dismiss) private var dismiss
+    @State private var tab: Int = 0
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AppTheme.background(scheme).ignoresSafeArea()
-                let favs = player.songs.filter { $0.isFavorite }
-                if favs.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "heart")
-                            .font(.system(size: 48))
-                            .foregroundStyle(AppTheme.accent)
-                        Text("Henüz favori şarkın yok")
-                            .foregroundStyle(AppTheme.textSecondary(scheme))
-                    }
+            VStack(spacing: 10) {
+                Picker("Ayarlar", selection: $tab) {
+                    Text("🎨 Görünüm & Dosya").tag(0)
+                    Text("🎚️ EQ & Ses").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+
+                if tab == 0 {
+                    appearanceSettingsScroll
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(favs) { song in
-                                SongRowView(player: player, song: song, contextSongs: favs)
+                    audioEQSettingsScroll
+                }
+            }
+            .background(design.bg.ignoresSafeArea())
+            .navigationTitle("EQ & Uygulama Ayarları")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Bitti") { dismiss() }
+                        .font(design.font(14, weight: .bold))
+                        .foregroundColor(design.studio)
+                        .buttonStyle(TactilePlainButtonStyle())
+                }
+            }
+        }
+    }
+
+    private var appearanceSettingsScroll: some View {
+        let lim = design.config.deviceGuardrail
+        return ScrollView {
+            VStack(spacing: 12) {
+                // Theme Presets + Liquid Aqua
+                settingsCard("🎨 Tema & Cam İkonlar") {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(ThemePreset.allCases) { p in
+                            Button {
+                                design.config.preset = p
+                            } label: {
+                                Text(p.rawValue)
+                                    .font(design.font(12, weight: .bold))
+                                    .foregroundColor(design.config.preset == p ? .black : design.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(design.config.preset == p ? design.studio : design.elevated))
+                            }
+                            .buttonStyle(TactilePlainButtonStyle())
+                        }
+                    }
+                    Toggle("💧 Cam İkonlar (Liquid Aqua)", isOn: $design.config.liquidAquaEnabled)
+                        .font(design.font(13, weight: .semibold))
+                        .tint(design.studio)
+                }
+
+                // Device Guardrail + 6 Standard Sliders
+                settingsCard("📱 Cihaza Göre Güvenli Ölçüler") {
+                    Picker("Cihaz Modeli", selection: $design.config.deviceGuardrail) {
+                        ForEach(DeviceGuardrail.allCases) { d in
+                            Text(d.rawValue).tag(d)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: design.config.deviceGuardrail) { _ in design.clampToDeviceLimits() }
+
+                    sliderItem("Kart Köşe Yuvarlağı", value: $design.config.cardCornerRadius, range: lim.radiusRange)
+                    sliderItem("Satır İç Boşluk", value: $design.config.rowPadding, range: lim.padRange)
+                    sliderItem("Satırlar Arası Mesafe", value: $design.config.rowSpacing, range: lim.gapRange)
+                    sliderItem("Yazı Boyutu", value: $design.config.titleFontSize, range: lim.titleRange)
+                    sliderItem("İkon Boyutu", value: $design.config.iconSize, range: lim.iconRange)
+                    sliderItem("Oynatıcı Kapak Yuvarlağı", value: $design.config.playerArtRadius, range: lim.artRadiusRange)
+
+                    Button("↺ Standart Değerlere Dön (24/6/6/13/20/42)") {
+                        design.resetToUserStandards()
+                    }
+                    .font(design.font(12, weight: .bold))
+                    .foregroundColor(design.cyan)
+                    .buttonStyle(TactilePlainButtonStyle())
+                }
+
+                // 10 Free Legal Fonts
+                settingsCard("🔤 Yazı Stili (10 Ücretsiz Yasal Font)") {
+                    Picker("Yazı Stili", selection: $design.config.fontChoice) {
+                        ForEach(AppFontChoice.allCases) { f in
+                            Text("\(f.rawValue) — \(f.subtitle)").tag(f)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(design.studio)
+
+                    Text("Karanlık Sükut · Şarkı, Öğle, Işık, Çığlık 123")
+                        .font(design.font(14, weight: .semibold))
+                        .foregroundColor(design.textPrimary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(design.elevated))
+                }
+
+                // Visual Details
+                settingsCard("👁️ Görünüm Detayları") {
+                    Toggle("Satırda Paylaş (↑) İkonu", isOn: $design.config.showRowShare).font(design.font(12.5)).tint(design.studio)
+                    Toggle("Satırda Kalp İkonu", isOn: $design.config.showRowHeart).font(design.font(12.5)).tint(design.studio)
+                    Toggle("Satırda Menü (⋯) İkonu", isOn: $design.config.showRowMenu).font(design.font(12.5)).tint(design.studio)
+                    Toggle("Alt Oynatıcı Tam Genişlik", isOn: $design.config.dockedMiniPlayer).font(design.font(12.5)).tint(design.studio)
+                    Toggle("Kart Gölgesi", isOn: $design.config.cardShadow).font(design.font(12.5)).tint(design.studio)
+                    Toggle("Oynatıcı Ambiyans Parıltı", isOn: $design.config.playerAmbientGlow).font(design.font(12.5)).tint(design.studio)
+                }
+
+                // ProStudyoMod Folder Structure Info
+                settingsCard("📁 iPhone'umda / ProStudyoMod Klasörleri") {
+                    Text("• Şarkılar/ — Orijinal gelen şarkılar\n• Düzenleme/<ad-GGAAYY>/ — Gömülü sözlü ses + .lrc + .txt\n• Sözler/ — Orijinal söz dosyaları\n• Beat/ — Orijinal beat arşivi")
+                        .font(design.font(11.5))
+                        .foregroundColor(design.textSecondary)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private var audioEQSettingsScroll: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                settingsCard("🎚️ 5-Bant Ekolayzır (10 Hazır Profil)") {
+                    Toggle("Ekolayzır Aktif", isOn: Binding(
+                        get: { audioEngine.eqEnabled },
+                        set: { audioEngine.toggleEQ($0) }
+                    ))
+                    .font(design.font(13, weight: .semibold))
+                    .tint(design.accent)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(AudioEngine.eqPresetList) { preset in
+                                Button {
+                                    audioEngine.applyEQPreset(preset)
+                                } label: {
+                                    Text(preset.name)
+                                        .font(design.font(11.5, weight: .bold))
+                                        .foregroundColor(audioEngine.selectedPresetName == preset.name ? .white : design.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(audioEngine.selectedPresetName == preset.name ? design.accent : design.elevated))
+                                }
+                                .buttonStyle(TactilePlainButtonStyle())
                             }
                         }
-                        .padding()
+                    }
+
+                    ForEach(0..<5, id: \.self) { idx in
+                        HStack {
+                            Text("\(Int(AudioEngine.eqFrequencies[idx]))Hz")
+                                .font(design.font(11, weight: .bold))
+                                .frame(width: 48, alignment: .leading)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(audioEngine.eqGains[idx]) },
+                                    set: { audioEngine.setEQBand(index: idx, gain: Float($0)) }
+                                ),
+                                in: -12...12,
+                                step: 1
+                            )
+                            .tint(design.accent)
+                            Text("\(Int(audioEngine.eqGains[idx])) dB")
+                                .font(design.font(11, weight: .bold))
+                                .foregroundColor(design.studio)
+                                .frame(width: 44, alignment: .trailing)
+                        }
+                    }
+                }
+
+                settingsCard("⏱️ Hız & Uyku Zamanlayıcısı") {
+                    HStack {
+                        Text("Çalma Hızı").font(design.font(12.5, weight: .semibold))
+                        Spacer()
+                        Text(String(format: "%.2fx", audioEngine.playbackRate)).font(design.font(12.5, weight: .bold)).foregroundColor(design.accent)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(audioEngine.playbackRate) },
+                            set: { audioEngine.setPlaybackRate(Float($0)) }
+                        ),
+                        in: 0.5...2.0,
+                        step: 0.05
+                    )
+                    .tint(design.accent)
+
+                    HStack(spacing: 8) {
+                        ForEach([15, 30, 45], id: \.self) { mins in
+                            Button("\(mins) dk") { audioEngine.startSleepTimer(minutes: mins) }
+                                .font(design.font(12, weight: .bold))
+                                .foregroundColor(design.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(design.elevated))
+                                .buttonStyle(TactilePlainButtonStyle())
+                        }
+                        if audioEngine.sleepTimerRemaining != nil {
+                            Button("İptal") { audioEngine.cancelSleepTimer() }
+                                .font(design.font(12, weight: .bold))
+                                .foregroundColor(.red)
+                                .buttonStyle(TactilePlainButtonStyle())
+                        }
                     }
                 }
             }
-            .navigationTitle("Favoriler")
+            .padding(14)
+        }
+    }
+
+    private func settingsCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(design.font(13, weight: .bold))
+                .foregroundColor(design.textPrimary)
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(design.surface))
+    }
+
+    private func sliderItem(_ label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(spacing: 2) {
+            HStack {
+                Text(label).font(design.font(12)).foregroundColor(design.textPrimary)
+                Spacer()
+                Text("\(Int(round(value.wrappedValue))) px")
+                    .font(design.font(12, weight: .bold))
+                    .foregroundColor(design.studio)
+            }
+            Slider(value: value, in: range, step: 1).tint(design.accent)
         }
     }
 }
 
-func formatTime(_ time: TimeInterval) -> String {
-    guard time.isFinite && time >= 0 else { return "0:00" }
-    let total = Int(time)
-    return String(format: "%d:%02d", total / 60, total % 60)
+// MARK: - AirPlay Native Output Route Picker
+
+struct AudioRoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.activeTintColor = UIColor(red: 0.96, green: 0.36, blue: 0.45, alpha: 1)
+        picker.tintColor = UIColor.label
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+// MARK: - 6. WI-FI & QR Transfer Sheet
+
+struct WifiTransferSheet: View {
+    @ObservedObject var server: WifiTransferServer
+    @EnvironmentObject var audioEngine: AudioEngine
+    @EnvironmentObject var studioManager: StudioManager
+    @EnvironmentObject var design: DesignStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Text("Aynı Wi-Fi ağındaki PC veya Samsung cihazdan QR kodu okutarak kayıpsız müzik, beat ve stüdyo notlarını çift yönlü aktarabilirsin.")
+                    .font(design.font(12.5))
+                    .foregroundColor(design.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+
+                if server.isRunning, let qr = generateQR(from: server.serverURL) {
+                    Image(uiImage: qr)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 180, height: 180)
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white))
+
+                    Text(server.serverURL)
+                        .font(design.font(14, weight: .bold))
+                        .foregroundColor(design.cyan)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(design.elevated))
+                }
+
+                Text(server.lastLog)
+                    .font(design.font(11.5))
+                    .foregroundColor(design.textSecondary)
+
+                Button {
+                    if server.isRunning {
+                        server.stop()
+                    } else {
+                        server.start(audioEngine: audioEngine, studioManager: studioManager)
+                    }
+                } label: {
+                    Text(server.isRunning ? "Sunucuyu Durdur" : "Wi-Fi Sunucusunu Başlat")
+                        .font(design.font(14, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(server.isRunning ? design.accent : design.cyan))
+                }
+                .buttonStyle(TactilePlainButtonStyle())
+                .padding(.horizontal)
+
+                Spacer()
+            }
+            .padding(.top, 20)
+            .background(design.bg.ignoresSafeArea())
+            .navigationTitle("Kayıpsız Wi-Fi Transfer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Kapat") { dismiss() }
+                        .buttonStyle(TactilePlainButtonStyle())
+                }
+            }
+            .onAppear {
+                if !server.isRunning {
+                    server.start(audioEngine: audioEngine, studioManager: studioManager)
+                }
+            }
+        }
+    }
+
+    private func generateQR(from text: String) -> UIImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        guard let output = filter.outputImage,
+              let cgImage = context.createCGImage(output, from: output.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
 }

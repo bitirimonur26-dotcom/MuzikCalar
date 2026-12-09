@@ -1,44 +1,69 @@
-name: Build iOS IPA
+name: Build Unsigned ProStudyo IPA
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
-      - name: Kodu indir
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: XcodeGen kur
+      - name: Verify AppIcon exists
+        run: |
+          if [ ! -f "Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" ]; then
+            echo "HATA: AppIcon.png bulunamadi!"
+            exit 1
+          fi
+          ls -lh Sources/Assets.xcassets/AppIcon.appiconset/
+
+      - name: Fetch 10 Free Legal SIL OFL Fonts (Google Fonts)
+        run: |
+          mkdir -p Sources/Fonts
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" -o Sources/Fonts/Inter-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf" -o Sources/Fonts/PlusJakartaSans-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/dmsans/DMSans%5Bopsz%2Cwght%5D.ttf" -o Sources/Fonts/DMSans-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/outfit/Outfit%5Bwght%5D.ttf" -o Sources/Fonts/Outfit-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" -o Sources/Fonts/Nunito-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/manrope/Manrope%5Bwght%5D.ttf" -o Sources/Fonts/Manrope-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o Sources/Fonts/SpaceGrotesk-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/lora/Lora%5Bwght%5D.ttf" -o Sources/Fonts/Lora-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/rubik/Rubik%5Bwght%5D.ttf" -o Sources/Fonts/Rubik-Regular.ttf || true
+          curl -fsSL "https://github.com/google/fonts/raw/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" -o Sources/Fonts/JetBrainsMono-Regular.ttf || true
+          ls -lh Sources/Fonts/
+
+      - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Xcode projesini oluştur
+      - name: Generate Xcode Project
         run: xcodegen generate
 
-      - name: Uygulamayı derle
+      - name: Build Unsigned App
         run: |
-          xcodebuild -project MuzikCalar.xcodeproj \
-            -scheme MuzikCalar \
+          xcodebuild \
+            -project ProStudyo.xcodeproj \
+            -scheme ProStudyo \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            clean build
 
-      - name: IPA paketini oluştur
+      - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/MuzikCalar.app Payload/
-          zip -r MuzikCalar.ipa Payload
+          cp -r build/Build/Products/Release-iphoneos/ProStudyo.app Payload/
+          zip -r ProStudyo.ipa Payload
+          ls -lh ProStudyo.ipa
 
-      - name: IPA dosyasını indirilebilir yap
+      - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MuzikCalar-IPA
-          path: MuzikCalar.ipa
+          name: ProStudyo-IPA
+          path: ProStudyo.ipa

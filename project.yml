@@ -1,22 +1,33 @@
-name: MuzikCalar
+name: ProStudyo
 options:
   bundleIdPrefix: com.kisisel
   deploymentTarget:
     iOS: "16.0"
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: "2"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+
 targets:
-  MuzikCalar:
+  ProStudyo:
     type: application
     platform: iOS
+    deploymentTarget: "16.0"
     sources:
-      - Sources
+      - path: Sources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kisisel.muzikcalar
+        PRODUCT_BUNDLE_IDENTIFIER: com.kisisel.prostudyo
+        PRODUCT_NAME: ProStudyo
         INFOPLIST_FILE: Sources/Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        SWIFT_VERSION: "5.0"
-        CODE_SIGNING_ALLOWED: "NO"
-        CODE_SIGNING_REQUIRED: "NO"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
